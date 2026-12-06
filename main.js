@@ -10,20 +10,20 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { audio } from './audio.js?v=21';
-import { haptics } from './haptics.js?v=1';
+import { haptics } from './haptics.js?v=2';
 import { buildHeroCottage, mergeStatic } from './hero_cottage.js';
 import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createEndCinematic } from './end_cinematic.js';
 import { createWorldOptimizer } from './world_optimizer.js?v=6';
-import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager } from './ai_brains.js?v=16';
+import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager } from './ai_brains.js?v=17';
 import { PHOTON_CONFIG } from './photon_config.js?v=7';
-import { createMultiplayerManager } from './multiplayer.js?v=19';
+import { createMultiplayerManager } from './multiplayer.js?v=20';
 import { createHiderTricksManager, playTauntPreview } from './hider_tricks.js?v=10';
 import { createSeekerGadgetsManager } from './seeker_gadgets.js?v=11';
 import { createWorldEventsManager } from './world_events.js?v=5';
 import { createMatchFlowManager } from './match_flow.js?v=9';
 import { createViralHighlightsManager } from './viral_highlights.js?v=9';
-import { createProgressionManager } from './progression.js?v=12';
+import { createProgressionManager, isDevToolsEnabled } from './progression.js?v=13';
 import { createCloudSave } from './cloud_save.js?v=3';
 import { createAnalytics } from './analytics.js?v=2';
 import { CLOUD_CONFIG } from './cloud_config.js?v=1';
@@ -63,7 +63,7 @@ import {
   checkFirePopHaystacks,
   buildMeadowFeatures,
 } from './world/meadow_features.js?v=5';
-import { createMobileControlsManager } from './mobile_controls.js?v=11';
+import { createMobileControlsManager } from './mobile_controls.js?v=12';
 import { createMobileLobbyManager } from './mobile_lobby.js?v=13';
 import { createMobilePerfManager, probeHalfFloatSupport } from './mobile_perf.js?v=8';
 import { createSeekerSkyDropManager } from './seeker_skydrop.js?v=9';
@@ -71,7 +71,7 @@ import { createTutorialManager } from './tutorial.js?v=3';
 const GAME_VERSION = '8.4.0';
 import { createHueLayerManager, HUE_RULES } from './hue_layer.js?v=4';
 import { createStatusFxManager } from './status_fx.js?v=1';
-import { createGenreKingManager } from './genre_king.js?v=3';
+import { createGenreKingManager } from './genre_king.js?v=4';
 import { createPainterlyGfxManager, buildReliefBumpTexture, buildPBRMapsFromCanvas } from './painterly_gfx.js?v=4';
 import { createTier1VisualsManager, GRASS_BEND_UNIFORM_DECL, GRASS_BEND_VERTEX_GLSL } from './tier1_visuals.js?v=2';
 import { createNextGenRendererBridge, createNextGenAssetLoader, probeWebGPUAdapter } from './nextgen_pipeline.js?v=2';
@@ -3995,7 +3995,8 @@ async function initAll() {
   renderWorldPickerUI();
   const params = new URLSearchParams(location.search);
   const urlMap = params.get('map');
-  const urlAllowGuest = params.get('unlock') === '1';
+  // ?unlock=1 (open any map from the URL) is a dev tool: inert unless the owner's dev switch is on (see progression.js).
+  const urlAllowGuest = params.get('unlock') === '1' && isDevToolsEnabled();
   await selectMapStaged(urlMap && MAP_REGISTRY[urlMap] ? urlMap : 'meadow', { allowGuest: urlAllowGuest });
   if (tutorial) tutorial.syncLobbyBadges();
   if (mobileLobby) mobileLobby.refresh();
@@ -4211,7 +4212,9 @@ function pushFeed(icon, html, kind = 'info') {
   while (box.children.length >= 4) box.removeChild(box.firstElementChild);
   const el = document.createElement('div');
   el.className = `feed-item ${kind}`;
-  el.innerHTML = `<span>${icon}</span><span>${html}</span>`;
+  // The space keeps the line's text identical whether the item is rendered or hidden (phones show only one feed item;
+  // innerText of a hidden item is its raw textContent). Without it one event read as two lines ("👀Name…" / "👀 Name…").
+  el.innerHTML = `<span>${icon}</span> <span>${html}</span>`;
   box.appendChild(el);
   setTimeout(() => el.classList.add('out'), 3900);
   setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 4250);
@@ -4284,14 +4287,20 @@ function getMudSpeedMul(ch) {
   return u.propId === 'mb_pig' ? 1.08 : 0.86;
 }
 
+// Level-gated stat perks are local-only (never synced to peers), so in a live multi-human match clients would
+// disagree about HP/fire rate and veterans would get hidden stat edges over other humans: perks stay off there.
+function perksAllowedThisMatch() {
+  return !G.isTutorial && !(MP && MP.isLiveSession());
+}
+
 function getCharHiderPerk(ch) {
-  if (!ch || G.isTutorial) return 'none';
+  if (!ch || !perksAllowedThisMatch()) return 'none';
   if (ch === G.player && progression) return progression.getActiveHiderPerk();
   return ch.userData?.hiderPerk || 'none';
 }
 
 function getCharSeekerPerk(ch) {
-  if (!ch || G.isTutorial) return 'none';
+  if (!ch || !perksAllowedThisMatch()) return 'none';
   if (ch === G.player && progression) return progression.getActiveSeekerPerk();
   return ch.userData?.seekerPerk || 'none';
 }
@@ -6913,7 +6922,7 @@ function endRound(win, title, sub, emoji, fromNet = false) {
           });
           genreKing.renderBreakingNews({
             mapTitle: (MAP_REGISTRY[activeMapId] || MEADOW_DEF).title,
-            playerName: playerHandle || 'Spirit',
+            playerName: (MP && MP.getPlayerName()) || 'Spirit',
             mode: G.mode,
             won: Boolean(win),
             wrongSprays: G.wrong || 0,
@@ -7592,6 +7601,16 @@ function updateShots(dt) {
   }
 }
 
+// Bot seekers soak a HUMAN hider more gently at low bot skill, so being found starts a chase you can win (0.5× .. 1×).
+// Applies to every human hider (local or remote) and to every damage source (spray, bomb, burn), on whichever client
+// resolves the hit: the room master resolves bot hits on remote humans, who used to take full bot damage (MP-7).
+function botVsHumanDamageMul(victim, shooter) {
+  if (G.isTutorial || !shooter?.userData?.actor?.isBot) return 1;
+  const victimActor = victim?.userData?.actor;
+  if (!victimActor || victimActor.isBot) return 1;
+  return lerp(0.5, 1, AI.getDifficulty());
+}
+
 function onCharHit(ch, shooterChar, netOpts = null) {
   if (G.over || !ch || ch.userData?.actor?.eliminated) return;
   const fromNet = !!(netOpts && netOpts.fromNet);
@@ -7612,9 +7631,11 @@ function onCharHit(ch, shooterChar, netOpts = null) {
   const isAntiAirHit = !!(netOpts && netOpts.isAntiAir) || !!shooterChar?.userData?.inTurret;
   const baseElemDmg = elementalGuns ? elementalGuns.getHitDamage(elemId) : 7;
   const wellBoostMul = (isPlayerShooter && hueLayer && !fromNet) ? hueLayer.getDamageMul() : 1;
-  // Bot seekers soak a human hider more gently at low bot skill, so being found starts a chase you can win (0.5× .. 1×).
-  const botVsHumanMul = (isPlayerVictim && !fromNet && shooterChar?.userData?.actor?.isBot && !G.isTutorial) ? lerp(0.5, 1, AI.getDifficulty()) : 1;
-  const dmg = customDmg != null ? customDmg : (G.isTutorial ? 10 : Math.round(baseElemDmg * (isAntiAirHit && (u.jy || 0) > 0.55 ? 1.55 : 1) * wellBoostMul * botVsHumanMul));
+  // Net hits arrive with the resolver's damage already scaled; scale only where the hit is resolved.
+  const botVsHumanMul = fromNet ? 1 : botVsHumanDamageMul(ch, shooterChar);
+  const dmg = customDmg != null
+    ? (botVsHumanMul === 1 ? customDmg : Math.max(1, Math.round(customDmg * botVsHumanMul)))
+    : (G.isTutorial ? 10 : Math.round(baseElemDmg * (isAntiAirHit && (u.jy || 0) > 0.55 ? 1.55 : 1) * wellBoostMul * botVsHumanMul));
 
   // Anti-Air Wing-Clip Shoot-Down when hitting an airborne flying-bird Hider!
   if (!isBurnDot && isFlyingBirdChar(ch) && (u.jy || 0) > 0.55) {
@@ -7962,6 +7983,20 @@ document.addEventListener('mousemove', (e) => {
   G.yaw -= dx * 0.0024;
   G.pitch = clamp(G.pitch - dy * 0.0022, -1.22, maxPitch);
 });
+// Radial deadzone + gentle response curve for the move stick: a resting thumb (a few px of drift) must not walk the
+// character (step sounds, "moving" tells), while full deflection still gives full speed (TC-9).
+const STICK_DEADZONE = 0.18; // fraction of the joystick radius
+const STICK_CURVE_EXP = 1.4;
+function shapeStickInput(nx, ny) {
+  const r = Math.hypot(nx, ny);
+  if (r <= STICK_DEADZONE) return { x: 0, y: 0 };
+  const mag = Math.pow(Math.min(1, (r - STICK_DEADZONE) / (1 - STICK_DEADZONE)), STICK_CURVE_EXP);
+  return { x: (nx / r) * mag, y: (ny / r) * mag };
+}
+// shapeStickInput already removed thumb drift, so any output past the deadzone is a real request to move.
+function hasMoveIntent(mx, mz) {
+  return Math.hypot(mx, mz) > 0.01;
+}
 cvs.addEventListener('pointermove', (e) => {
   if (e.pointerType === 'mouse') return;
   if (joy && e.pointerId === joy.id) {
@@ -7970,7 +8005,8 @@ cvs.addEventListener('pointermove', (e) => {
     $('joyBase').classList.toggle('sprint', input.sprint);
     if (l > m) { dx *= m / l; dy *= m / l; }
     $('joyKnob').style.transform = `translate(${dx}px,${dy}px)`;
-    input.mx = dx / m; input.mz = dy / m;
+    const stick = shapeStickInput(dx / m, dy / m);
+    input.mx = stick.x; input.mz = stick.y;
   } else if (look && e.pointerId === look.id) {
     const dx = e.clientX - look.x, dy = e.clientY - look.y; look.x = e.clientX; look.y = e.clientY;
     const maxPitch = G.player?.userData?.inTurret ? 1.48 : (G.mode === 'seek' ? 1.22 : 1.05);
@@ -8718,9 +8754,9 @@ function stepFrame(dt, now) {
           if (!G.player.userData?.actor?.eliminated) {
             const u = G.player.userData;
             const asTxt = u.specialLabel || (u.propId && KIT.props[u.propId] ? KIT.props[u.propId].label.toLowerCase() : 'spirit');
-            const boldPts = Math.round((G.boldSec || 0) * 15);
             const alliesLeft = Math.max(0, alive.length - 1);
-            requestAuthoritativeRoundEnd(true, alive.length >= TEAM_SIZE ? 'Flawless! All 5 Unseen!' : `Unseen! ${alive.length} of ${TEAM_SIZE} Spirits Survived`, `You${alliesLeft ? ` + ${alliesLeft} ally spirit${alliesLeft === 1 ? '' : 's'}` : ''} survived as a ${asTxt}${boldPts > 0 ? ` · +${boldPts} courage` : ''}`, '🎭');
+            // No '+N courage' here: G.boldSec is never scored, so the subtitle must not promise points.
+            requestAuthoritativeRoundEnd(true, alive.length >= TEAM_SIZE ? 'Flawless! All 5 Unseen!' : `Unseen! ${alive.length} of ${TEAM_SIZE} Spirits Survived`, `You${alliesLeft ? ` + ${alliesLeft} ally spirit${alliesLeft === 1 ? '' : 's'}` : ''} survived as a ${asTxt}`, '🎭');
           } else {
             const heroes = alive.map((h) => h.userData.actor?.name || 'Ally').join(', ');
             requestAuthoritativeRoundEnd(true, `Squad Clutch! ${alive.length} of ${TEAM_SIZE} Survived`, `${heroes} outsmarted the 5 seekers till 0:00!`, '✨');
@@ -8754,29 +8790,8 @@ function stepFrame(dt, now) {
       ? 0.095
       : (worldEvents ? worldEvents.getSeekerFireCooldown() : 0.085) * (getCharSeekerPerk(p) === 'grand_inquisitor' ? 0.88 : 1) * (genreKing ? genreKing.getOverdriveSeekerFireMul() : 1);
     const localStunned = Boolean(genreKing && genreKing.isSeekerStunned(p, now));
-    // Subtle fair touch aim-assist magnetism when firing at a visible moving Hider on mobile!
-    if (isTouch && G.firing && G.mode === 'seek' && G.phase === 'seek' && !G.over && !localStunned && !p.userData.inTurret) {
-      const lookDir = _camTryDir.set(0, 0, -1).applyQuaternion(camera.quaternion);
-      let bestH = null, bestDot = Math.cos(0.085); // ~4.8 deg soft cone
-      for (const h of (G.allHiders || [])) {
-        if (!h || h.userData?.actor?.eliminated || h.userData?.inBubbleCage) continue;
-        const hc = centerOf(h);
-        const toH = hc.clone().sub(camera.position);
-        const dist = toH.length();
-        if (dist < 1.2 || dist > 16) continue;
-        toH.divideScalar(dist);
-        const dp = lookDir.dot(toH);
-        if (dp > bestDot && lineOfSight(camera.position, hc)) {
-          bestDot = dp;
-          bestH = hc;
-        }
-      }
-      if (bestH) {
-        const wantYaw = Math.atan2(-(bestH.x - camera.position.x), -(bestH.z - camera.position.z));
-        const dYaw = normAng(wantYaw - G.yaw);
-        G.yaw += dYaw * Math.min(1, dt * 4.5);
-      }
-    }
+    // Touch aim-assist lives only in mobile_controls.applyAimAssist (it skips stationary targets).
+    // A second pull here used to snap onto STILL disguised hiders, a free prop-hunt tell (TC-1).
     if (G.firing && G.mode === 'seek' && G.phase === 'seek' && !G.over && !localStunned) { G.fireCd -= dt; if (G.fireCd <= 0) { if (hueLayer) hueLayer.spendWater(); G.fireCd = fireCdBase * (hueLayer ? hueLayer.getFireIntervalMul() : 1); playerFire(); } }
     else G.fireCd = 0;
 
@@ -8803,7 +8818,7 @@ function stepFrame(dt, now) {
       turPlayer.setAim(G.yaw, G.pitch);
     }
     const canMove = !G.over && !G.spectating && G.phase !== 'ready' && !G.posLocked && !p.userData.inBubbleCage && !(genreKing && genreKing.isSeekerStunned(p, now)) && !p.userData.ridePath && !p.userData.rideRail && !p.userData.inTurret && elemSpdMul > 0.01;
-    const wantMove = canMove && (Math.abs(mx) + Math.abs(mz) > 0.05);
+    const wantMove = canMove && hasMoveIntent(mx, mz);
     if (wantMove && p.userData.specialMode && !p.userData.specialSpot?.mobile && (G.specialLockT || 0) <= 0) {
       exitSpecialSpot(p, false);
     }
@@ -8812,7 +8827,7 @@ function stepFrame(dt, now) {
 
     if (p.userData.customPilot && ACTIVE_MAP?.handleCustomMotion) {
       ACTIVE_MAP.handleCustomMotion(p, mx, mz, G, dt);
-      G.moving = Math.abs(mx) + Math.abs(mz) > 0.05;
+      G.moving = hasMoveIntent(mx, mz);
     } else if (G.moving || ((surfMod?.slipDrift || 0) > 0.05 && Math.hypot(p.userData._slideVx || 0, p.userData._slideVz || 0) > 0.25 && canMove)) {
       const disguised = !!(p.userData.propId || p.userData.specialMode);
       const isAnimalDisguise = !!(p.userData.propId && KIT?.props?.[p.userData.propId]?.isAnimal);

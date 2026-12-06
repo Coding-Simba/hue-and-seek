@@ -37,6 +37,7 @@ export const BUBBLE_CAGE_SEC = 12.0;
 export const BOOP_COOLDOWN_SEC = 11.0;
 export const BOOP_STUN_SEC = 1.15;
 export const BOOP_RANGE = 4.1;
+// Kept for API compatibility only: no reward code applies these, so the HUD/hints no longer promise a coin multiplier.
 export const WANTED_MULTIPLIERS = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 
 /**
@@ -936,8 +937,8 @@ export function createGenreKingManager(env = {}) {
     el.classList.remove('hidden');
     const filled = '★'.repeat(stars);
     const empty = '☆'.repeat(5 - stars);
-    const mul = WANTED_MULTIPLIERS[stars] || 1;
-    el.innerHTML = `<span class="ws-stars">${filled}<em>${empty}</em></span><b class="ws-mul">${mul.toFixed(2).replace(/\.00$/, '')}× 🪙</b>`;
+    // Stars are flavour (heat level); they carry no coin multiplier, so none is shown.
+    el.innerHTML = `<span class="ws-stars">${filled}<em>${empty}</em></span>`;
     el.dataset.stars = String(stars);
   }
 
@@ -953,8 +954,7 @@ export function createGenreKingManager(env = {}) {
       if (next > prev) {
         env.audio?.wantedStarUp?.(next);
         env.progression?.recordPersonaStat?.('maxWantedStars', next, true);
-        const mul = WANTED_MULTIPLIERS[next] || 1;
-        env.hint?.(`⭐ WANTED ${next}★ (${reason}) · ${mul}× Coin Multiplier!`, 2100);
+        env.hint?.(`⭐ WANTED ${next}★ (${reason}) · the Seekers are onto you!`, 2100);
         if (next >= 3) {
           env.pushFeed?.('⭐', `${feedActorHtml(ch, 'You')} hit <b>${next}★ MOST WANTED!</b>`, 'warn');
         }

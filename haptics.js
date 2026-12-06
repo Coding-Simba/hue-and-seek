@@ -367,7 +367,7 @@ export function createHapticsManager(options = {}) {
 
   /**
    * Tailored elemental sprayer & Sky-Turret recoil feel:
-   * `water`, `fire`, `ice`, `earth`, `air`, plus `turret` heavy double-kick!
+   * `water`, `fire`, `snow`, `earth`, `air`, plus `turret` heavy double-kick!
    */
   function fireGun(element = 'water') {
     const elem = String(element || 'water').toLowerCase();
@@ -383,7 +383,8 @@ export function createHapticsManager(options = {}) {
       if (!canFire('fireGun', 78)) return false;
       return dispatchPattern([14, 18, 10], ['medium', 'light']);
     }
-    if (elem === 'ice') {
+    // The frost blaster's element id is 'snow' (elemental_guns.js); 'ice' kept as an alias.
+    if (elem === 'snow' || elem === 'ice') {
       if (!canFire('fireGun', 84)) return false;
       return dispatchPattern([12, 14, 8], ['light', 'light']);
     }

@@ -16,7 +16,7 @@
 
 import { Photon } from './vendor/photon-realtime.esm.js';
 import { PHOTON_CONFIG, resolvePhotonAppId, resolveAutoPhotonCluster } from './photon_config.js?v=7';
-import { TEAM_SIZE, pickBotHandles, randomPlayerHandle } from './ai_brains.js?v=16';
+import { TEAM_SIZE, pickBotHandles, randomPlayerHandle } from './ai_brains.js?v=17';
 
 const EVT_QUEUE_SNAPSHOT = 10;
 const EVT_MATCH_LOCK     = 11;

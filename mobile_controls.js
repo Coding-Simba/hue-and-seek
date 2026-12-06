@@ -4,7 +4,7 @@
  * Storybook 3D Prop-Hunt Mobile Port (iOS & Android Landscape Twin-Thumb)
  * ========================================================================== */
 
-import { haptics as sharedHaptics } from './haptics.js?v=1';
+import { haptics as sharedHaptics } from './haptics.js?v=2';
 
 export const GYRO_STORAGE_KEY = 'hs_gyro_aim_v1';
 export const SENS_STORAGE_KEY = 'hs_touch_sens_v1';

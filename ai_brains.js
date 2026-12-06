@@ -236,6 +236,13 @@ function normAng(a) {
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
 }
+
+// A hider counts as moving for bot eyes/ears only above walking-creep speed (m/s, smoothed per frame in main.js).
+const MOVING_SPEED_MIN = 0.45;
+function isVisiblyMoving(ch) {
+  return (ch?.userData?.spd || 0) > MOVING_SPEED_MIN;
+}
+
 function lerpAngle(a, b, t) {
   return a + normAng(b - a) * Math.min(1, t);
 }
@@ -373,6 +380,8 @@ export function createAIManager(env) {
     seekerDeck: shuffleCopy(SEEKER_ARCHETYPES),
     hiderDeck: shuffleCopy(HIDER_STYLES),
     lastPlayerStepCueAt: -1e9,
+    spottedFeedAt: new Map(), // seekerChar -> Map(hiderChar -> time of last "spotted" feed line)
+    lastSpottedFeedAt: -1e9,
   };
 
   function resetMatchIntel(clearWorldCaches = false) {
@@ -392,6 +401,25 @@ export function createAIManager(env) {
     TEAM_INTEL.seekerDeck = shuffleCopy(SEEKER_ARCHETYPES);
     TEAM_INTEL.hiderDeck = shuffleCopy(HIDER_STYLES);
     TEAM_INTEL.lastPlayerStepCueAt = -1e9;
+    TEAM_INTEL.spottedFeedAt.clear();
+    TEAM_INTEL.lastSpottedFeedAt = -1e9;
+  }
+
+  // "X spotted a disguised Y" feed lines are flavour: at most one per (seeker, target) every 8 s and one every
+  // 2.5 s overall, so they never flood the kill feed.
+  const SPOTTED_FEED_PAIR_MS = 8000;
+  const SPOTTED_FEED_GLOBAL_MS = 2500;
+  function allowSpottedFeedLine(spotter, hider, now) {
+    if (now - TEAM_INTEL.lastSpottedFeedAt < SPOTTED_FEED_GLOBAL_MS) return false;
+    let perTarget = TEAM_INTEL.spottedFeedAt.get(spotter);
+    if (!perTarget) {
+      perTarget = new Map();
+      TEAM_INTEL.spottedFeedAt.set(spotter, perTarget);
+    }
+    if (now - (perTarget.get(hider) ?? -1e9) < SPOTTED_FEED_PAIR_MS) return false;
+    perTarget.set(hider, now);
+    TEAM_INTEL.lastSpottedFeedAt = now;
+    return true;
   }
 
   function soundPriorityForKind(kind) {
@@ -2702,7 +2730,7 @@ export function createAIManager(env) {
       const pLabel = hider.userData.specialLabel ||
         (hider.userData.propId && KIT.props[hider.userData.propId] ? KIT.props[hider.userData.propId].label : 'Spirit');
       if (env.G.mode === 'seek') {
-        env.pushFeed('👀', `<b>${escHtml(spotter.userData.actor?.name || 'Ally')}</b> <span class="ai-tag">AI</span> spotted a disguised <b>${escHtml(pLabel)}</b>!`, 'info');
+        if (allowSpottedFeedLine(spotter, hider, now)) env.pushFeed('👀', `<b>${escHtml(spotter.userData.actor?.name || 'Ally')}</b> <span class="ai-tag">AI</span> spotted a disguised <b>${escHtml(pLabel)}</b>!`, 'info');
       } else if (hider === env.G.player) {
         env.hint(`👀 ${spotter.userData.actor?.name || 'Seeker'} spotted you (${pLabel}) — break line of sight!`, 2000);
       }
@@ -2957,7 +2985,9 @@ export function createAIManager(env) {
         env.G.boldSec = (env.G.boldSec || 0) + dt * 0.4;
       }
 
-      const isMoving = h === env.G.player ? !!env.G.moving : (hu.spd || 0) > 0.45;
+      // Judge every hider (the human too) by actual speed, not raw stick input: a resting thumb must not
+      // leak a "moved in view" tell (TC-9).
+      const isMoving = isVisiblyMoving(h);
       const isJumping = (hu.jy || 0) > 0.14;
       const justPoofed = (h === env.G.player ? (now - (env.G.poofAt || -1e9) < 480) : (now - (hu.ai?.poofAt || -1e9) < 480));
       const justRotated = h === env.G.player && (env.G.rotatedT || 0) > 0;
@@ -3036,7 +3066,7 @@ export function createAIManager(env) {
     // 3. Keen 3D Sound Hearing (Whistles, Giggles, Chimes, Poofs, Sprints, Steps) with Human Reaction Stagger!
     if (ai.state !== 'chase' && ai.state !== 'refill') {
       // Throttled local player footstep cue emission in Hide mode (never masks whistles!)
-      if (env.G.mode === 'hide' && env.G.player && !env.G.player.userData?.actor?.eliminated && env.G.moving) {
+      if (env.G.mode === 'hide' && env.G.player && !env.G.player.userData?.actor?.eliminated && isVisiblyMoving(env.G.player)) {
         if (now - TEAM_INTEL.lastPlayerStepCueAt > 380) {
           const p = env.G.player, pu = p.userData;
           const baseStepR = pu.propId ? 5.0 : 8.6;

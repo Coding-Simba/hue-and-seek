@@ -10,11 +10,27 @@ const ADMIN_BYPASS_STORAGE_KEY = 'hs_admin_world_bypass_v1';
 const ADMIN_WALID_LV99_KEY = 'hs_admin_walid_lv99_v1';
 const GAMERTAG_STORAGE_KEY = 'hs_gamertag';
 const ADMIN_ACCOUNTS = new Set(['walid']);
+const DEV_TOOLS_STORAGE_KEY = 'hs_dev_tools';
 const SCHEMA_VERSION = 2;
 const STARTER_TOKENS = 60;
 const MAX_ACTIVE_VFX_BURSTS = 12;
 
 export const MAX_LEVEL = 99;
+
+// Owner-only dev switch, read once per page load. Every admin/unlock path (the admin gamertag promotion, ?admin=1,
+// stored admin access, ?unlock=1 in main.js) is inert unless localStorage.hs_dev_tools === '1' on this device, so a
+// shared link or a typed name can never grant levels, tokens or unlocks to players.
+const DEV_TOOLS_ON = (() => {
+  try {
+    return typeof localStorage !== 'undefined' && !!localStorage && localStorage.getItem(DEV_TOOLS_STORAGE_KEY) === '1';
+  } catch (_) {
+    return false;
+  }
+})();
+
+export function isDevToolsEnabled() {
+  return DEV_TOOLS_ON;
+}
 
 /**
  * Long-term 99-Level XP curve (cumulative XP computed from xpNeededForLevel below):
@@ -1918,7 +1934,7 @@ export function createProgressionManager(env = {}) {
   }
 
   function isAdmin() {
-    return Boolean(adminByIdentity || adminByFlag);
+    return DEV_TOOLS_ON && Boolean(adminByIdentity || adminByFlag);
   }
 
   function isAdminBypassActive() {
@@ -1948,7 +1964,7 @@ export function createProgressionManager(env = {}) {
     adminByIdentity = isWalid;
 
     let promotedNow = false;
-    if (isWalid) {
+    if (isWalid && DEV_TOOLS_ON) {
       let seedFlag = '';
       try {
         if (typeof localStorage !== 'undefined' && localStorage) {
