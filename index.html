@@ -24,7 +24,7 @@
 <link rel="apple-touch-icon" href="assets/app_icons/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="assets/fonts/fonts.css">
-<link rel="stylesheet" href="style.css?v=36">
+<link rel="stylesheet" href="style.css?v=37">
 <link rel="stylesheet" href="hider_tricks.css?v=2">
 <link rel="stylesheet" href="seeker_gadgets.css?v=4">
 <link rel="stylesheet" href="world_events.css?v=4">
@@ -122,7 +122,7 @@
       <img class="crest-logo-img" src="assets/logo_mobile.webp" alt="Hue &amp; Seek">
       <div class="logo">Hue <em>&amp;</em> Seek</div>
       <p class="tag" id="mapSubtitle">Become a barrel, a kitsune statue, or a teacup. Just don't get splashed.</p>
-      <div id="lobbyOfflineBanner" class="offline-notice hidden" role="status" aria-live="polite">📡 Offline Mode — No internet connection detected. Playing solo 5v5 with smart AI!</div>
+      <div id="lobbyOfflineBanner" class="offline-notice hidden" role="status" aria-live="polite">📡 Offline — playing with AI</div>
     </div>
 
     <div id="worldPickerBackdrop" class="world-picker-backdrop" aria-hidden="true"></div>
@@ -243,7 +243,7 @@
   <div id="queueScreen" class="screen">
     <div class="q-card" id="qCard">
       <div class="q-top-pill" id="qTopPill"><span class="online-dot" id="qOnlineDot"></span><span id="qMatchPillText">ONLINE MATCHMAKING</span></div>
-      <div id="qOfflineNotice" class="offline-notice hidden" role="status" aria-live="polite">📡 Offline Mode — No internet connection. Playing solo 5v5 with smart AI squad!</div>
+      <div id="qOfflineNotice" class="offline-notice hidden" role="status" aria-live="polite">📡 Offline — playing with AI</div>
       <h2 id="qWorldTitle">Meadowbrook Village</h2>
       <div class="q-role" id="qRoleBadge">🎭 Queueing as Spirit · Hide 5v5</div>
 
@@ -265,7 +265,7 @@
           <b id="qTimer">0:00</b>
           <small id="qMaxLbl">max 0:08</small>
         </div>
-        <div class="q-count"><b id="qFilled">1</b><span>/ 10 Players</span></div>
+        <div class="q-count"><b id="qFilled">1</b><span id="qFilledLbl">/ 10 Players</span></div>
       </div>
 
       <div class="q-teams">
@@ -279,7 +279,7 @@
         </div>
       </div>
 
-      <p class="q-status" id="qStatus">Connecting to global cloud relay…</p>
+      <p class="q-status" id="qStatus">Connecting to matchmaking…</p>
       <button class="btn q-cancel" id="btnCancelQueue">Cancel Queue</button>
     </div>
   </div>
@@ -289,7 +289,7 @@
     <div class="vs-backdrop" aria-hidden="true"></div>
     <div class="vs-stage">
       <div class="vs-banner">
-        <span class="vs-kicker">✨ MATCH READY · 5 VS 5 ONLINE PROP HUNT ✨</span>
+        <span class="vs-kicker" id="vsKicker">✨ MATCH READY · 5 VS 5 PROP HUNT ✨</span>
         <h2 id="vsWorldTitle">Meadowbrook Village</h2>
       </div>
 
@@ -341,7 +341,7 @@
     </div>
   </div>
 </div>
-<script type="module" src="main.js?v=146"></script>
+<script type="module" src="main.js?v=147"></script>
 <script>
 if (window.Capacitor) document.documentElement.classList.add('is-native-cap');
 if ('serviceWorker' in navigator) {

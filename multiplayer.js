@@ -15,8 +15,8 @@
  */
 
 import { Photon } from './vendor/photon-realtime.esm.js';
-import { PHOTON_CONFIG, resolvePhotonAppId, resolveAutoPhotonCluster } from './photon_config.js?v=6';
-import { TEAM_SIZE, pickBotHandles, randomPlayerHandle } from './ai_brains.js?v=15';
+import { PHOTON_CONFIG, resolvePhotonAppId, resolveAutoPhotonCluster } from './photon_config.js?v=7';
+import { TEAM_SIZE, pickBotHandles, randomPlayerHandle } from './ai_brains.js?v=16';
 
 const EVT_QUEUE_SNAPSHOT = 10;
 const EVT_MATCH_LOCK     = 11;
@@ -110,11 +110,16 @@ function sanitizeGamertag(raw) {
     .slice(0, 16);
 }
 
+// Peer metadata from the public relay is untrusted: clean names exactly like Photon actor names
+// (the kill feed and other HUD lines render names as HTML on every phone in the room).
+function sanitizeNetPeer(peer) {
+  if (!peer || typeof peer !== 'object') return peer;
+  return Object.assign({}, peer, { name: sanitizeGamertag(peer.name) || 'Player' });
+}
+
 function makeActorId() {
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
-
-const rand = (a, b) => a + Math.random() * (b - a);
 
 function lerpNum(a, b, t) {
   return a + (b - a) * Math.min(1, t);
@@ -125,14 +130,6 @@ function lerpAng(a, b, t) {
   while (d > Math.PI) d -= Math.PI * 2;
   while (d < -Math.PI) d += Math.PI * 2;
   return a + d * Math.min(1, t);
-}
-
-function shuffleInPlace(arr) {
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = (Math.random() * (i + 1)) | 0;
-    const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
-  }
-  return arr;
 }
 
 // ============================================================================
@@ -954,8 +951,9 @@ function createGlobalCloudRelayTransport(callbacks) {
       const lobbyTopic = lobbyTopicOf(mapId);
       let bestOffer = null;
 
-      function applyIncomingPeerPatch(target, incoming) {
-        if (!target || !incoming) return false;
+      function applyIncomingPeerPatch(target, rawIncoming) {
+        if (!target || !rawIncoming) return false;
+        const incoming = sanitizeNetPeer(rawIncoming);
         let dirty = false;
         for (const k of ['name', 'prefTeam', 'spiritMap', 'hat', 'elemGun', 'partyMapId']) {
           if (typeof incoming[k] === 'string' && incoming[k] && target[k] !== incoming[k]) {
@@ -1026,7 +1024,7 @@ function createGlobalCloudRelayTransport(callbacks) {
               mqttUnsubscribe(roomTopicOf(oldRoomId));
               const mergedPeers = new Map();
               if (m.masterPeer && m.masterPeer.actorId) {
-                mergedPeers.set(m.masterPeer.actorId, Object.assign({}, m.masterPeer, { lastSeen: Date.now() }));
+                mergedPeers.set(m.masterPeer.actorId, Object.assign(sanitizeNetPeer(m.masterPeer), { lastSeen: Date.now() }));
               }
               myPeer.joinSeq = Math.max(myPeer.joinSeq, (m.masterPeer?.joinSeq || Date.now()) + 5 + Math.random());
               mergedPeers.set(myId, myPeer);
@@ -1051,7 +1049,7 @@ function createGlobalCloudRelayTransport(callbacks) {
 
         if (m.type === 'JOIN' && m.peer && m.peer.actorId) {
           if (m.peer.actorId === myId) return;
-          const p = Object.assign({}, m.peer, { lastSeen: Date.now() });
+          const p = Object.assign(sanitizeNetPeer(m.peer), { lastSeen: Date.now() });
           room.peers.set(p.actorId, p);
           if (isParty || masterPeerId() === myId) {
             mqttPublish(roomTopicOf(room.id), { type: 'PEERS_SYNC', roomId: room.id, peers: sortedPeers() });
@@ -1066,7 +1064,7 @@ function createGlobalCloudRelayTransport(callbacks) {
             prev.lastSeen = Date.now();
             applyIncomingPeerPatch(prev, m.peer);
           } else {
-            room.peers.set(m.peer.actorId, Object.assign({}, m.peer, { lastSeen: Date.now() }));
+            room.peers.set(m.peer.actorId, Object.assign(sanitizeNetPeer(m.peer), { lastSeen: Date.now() }));
           }
           callbacks.onPeersChanged?.(sortedPeers());
           return;
@@ -1080,7 +1078,7 @@ function createGlobalCloudRelayTransport(callbacks) {
               if (p.actorId === myId) {
                 nextMap.set(myId, Object.assign({}, myPeer, { lastSeen: Date.now() }));
               } else {
-                nextMap.set(p.actorId, Object.assign({}, p, { lastSeen: Date.now() }));
+                nextMap.set(p.actorId, Object.assign(sanitizeNetPeer(p), { lastSeen: Date.now() }));
               }
             }
           }
@@ -1098,7 +1096,7 @@ function createGlobalCloudRelayTransport(callbacks) {
               callbacks.onPeersChanged?.(sortedPeers());
             }
           } else if (m.peer) {
-            room.peers.set(m.actorId, Object.assign({}, m.peer, { lastSeen: Date.now() }));
+            room.peers.set(m.actorId, Object.assign(sanitizeNetPeer(m.peer), { lastSeen: Date.now() }));
             callbacks.onPeersChanged?.(sortedPeers());
           }
           return;
@@ -1177,7 +1175,7 @@ function createGlobalCloudRelayTransport(callbacks) {
             if (bestOffer && bestOffer.roomId) {
               const mapPeers = new Map();
               for (const p of bestOffer.peers) {
-                if (p && p.actorId) mapPeers.set(p.actorId, Object.assign({}, p, { lastSeen: Date.now() }));
+                if (p && p.actorId) mapPeers.set(p.actorId, Object.assign(sanitizeNetPeer(p), { lastSeen: Date.now() }));
               }
               const maxSeq = [...mapPeers.values()].reduce((mx, p) => Math.max(mx, p.joinSeq || 0), Date.now());
               myPeer.joinSeq = maxSeq + 5 + Math.random();
@@ -1435,6 +1433,11 @@ function createGlobalCloudRelayTransport(callbacks) {
 
     leave() {
       if (closed) return;
+      // Say goodbye while the socket still accepts packets (mqttPublish drops everything once closed),
+      // so peers run their AI takeover at once instead of waiting ~9 s for the heartbeat timeout.
+      if (room && connAcked) {
+        mqttPublish(roomTopicOf(room.id), { type: 'LEAVE', roomId: room.id, actorId: myId });
+      }
       closed = true;
       joined = false;
       clearTimeout(connectTimer);
@@ -1448,9 +1451,6 @@ function createGlobalCloudRelayTransport(callbacks) {
       if (typeof window !== 'undefined') {
         window.removeEventListener('pagehide', onUnload);
         window.removeEventListener('beforeunload', onUnload);
-      }
-      if (room && connAcked) {
-        mqttPublish(roomTopicOf(room.id), { type: 'LEAVE', roomId: room.id, actorId: myId });
       }
       connAcked = false;
       room = null;
@@ -1813,56 +1813,30 @@ function createLocalRoomTransport(callbacks) {
 }
 
 // ============================================================================
-// Natural Organic Arrival Schedule Generator
+// AI Fill Schedule (labelled AI only — no fake arrivals, pings or "joining" badges)
 // ============================================================================
-function buildNaturalBackfillSchedule(maxSec, excludeNames, mapId, mapOrder) {
+// The 10 AI fill-ins appear one by one at an even pace across `fillSec` so the queue visibly fills while
+// matchmaking still looks for humans. Every one of them is shown with an "AI" chip and no ping.
+function buildAiFillSchedule(fillSec, excludeNames, mapId, mapOrder) {
   const handles = pickBotHandles(16, excludeNames);
   const altSpirits = (mapOrder || ['meadow']).filter((m) => m !== mapId);
-
-  // Generate 10 organic arrival timestamps spread naturally across ~8%..90% of maxSec
-  // (e.g. on a 30s max queue: first player arrives around 2.0s–3.6s, then natural solo/duo
-  // arrivals every 1.2s–4.2s, finishing around 23s–27.8s so all 10 never dump in at once!)
-  const firstAt = Math.min(maxSec * 0.14, rand(1.8, 3.4) * Math.min(1, maxSec / 18));
-  const lastAt = maxSec * rand(0.78, 0.91);
-  const span = Math.max(0.6, lastAt - firstAt);
-
-  // Irregular human-feeling gap weights (occasional quick duo pair + natural search pauses)
-  const gapPatterns = [0.55, 1.35, 0.42, 1.75, 1.15, 0.48, 1.60, 1.20, 1.05];
-  shuffleInPlace(gapPatterns);
-  const weightSum = gapPatterns.reduce((s, w) => s + w, 0) || 1;
-
-  const times = [firstAt];
-  let acc = firstAt;
-  for (let i = 0; i < 9; i++) {
-    const jitter = rand(0.84, 1.16);
-    acc += (gapPatterns[i] / weightSum) * span * jitter;
-    times.push(Math.min(maxSec - 0.95, acc));
-  }
-  times.sort((a, b) => a - b);
-
-  // Interleave Hider & Seeker arrivals in random order (never robotic H-S-H-S-H-S!)
-  const teamTags = shuffleInPlace([
-    'hiders', 'hiders', 'hiders', 'hiders', 'hiders',
-    'seekers', 'seekers', 'seekers', 'seekers', 'seekers',
-  ]);
+  const step = Math.max(0.05, fillSec) / 11;
 
   const hiderBots = [];
   const seekerBots = [];
   for (let i = 0; i < 10; i++) {
-    const name = handles[i] || randomPlayerHandle();
-    const basePing = 19 + (((i * 13 + name.charCodeAt(0)) % 41));
+    const team = i % 2 === 0 ? 'hiders' : 'seekers';
     const entry = {
-      actorId: `fill_${teamTags[i][0]}_${i}_${Math.random().toString(36).slice(2, 5)}`,
-      name,
-      team: teamTags[i],
+      actorId: `fill_${team[0]}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+      name: handles[i] || randomPlayerHandle(),
+      team,
       isBot: true,
-      joinAt: times[i],
-      basePing,
+      joinAt: step * (i + 1),
       spiritMap: mapId === 'meadow'
         ? 'meadow'
         : (i % 3 !== 2 || !altSpirits.length ? mapId : altSpirits[i % altSpirits.length]),
     };
-    if (entry.team === 'hiders') hiderBots.push(entry);
+    if (team === 'hiders') hiderBots.push(entry);
     else seekerBots.push(entry);
   }
 
@@ -1889,7 +1863,8 @@ export function createMultiplayerManager(hooks = {}) {
   let queueStartMs = 0;
   let queueTickTimer = null;
   let schedule = null;       // { hiderBots: [5], seekerBots: [5] }
-  let lobbyFullSinceMs = 0;  // Brief 0.85s hold at 10/10 so the 10th player's join animation is visible!
+  let queueEnteredMs = 0;    // when the player actually started waiting (party launches skip the wait)
+  let lastQueueResult = null; // analytics summary of the most recent roster lock
   let activeRoster = null;
   let myActorId = 'local';
   let currentRound = 1;
@@ -2199,7 +2174,6 @@ export function createMultiplayerManager(hooks = {}) {
   function createPartyRoom(mapId) {
     clearInterval(queueTickTimer);
     queueTickTimer = null;
-    lobbyFullSinceMs = 0;
     queueCfg = null;
     schedule = null;
     if (transport) {
@@ -2228,7 +2202,6 @@ export function createMultiplayerManager(hooks = {}) {
 
     clearInterval(queueTickTimer);
     queueTickTimer = null;
-    lobbyFullSinceMs = 0;
     queueCfg = null;
     schedule = null;
     if (transport) {
@@ -2257,7 +2230,6 @@ export function createMultiplayerManager(hooks = {}) {
   function leavePartyRoom() {
     clearInterval(queueTickTimer);
     queueTickTimer = null;
-    lobbyFullSinceMs = 0;
     queueCfg = null;
     schedule = null;
     partyCode = '';
@@ -2446,6 +2418,26 @@ export function createMultiplayerManager(hooks = {}) {
     return playerName;
   }
 
+  // Two or more humans who meet in PUBLIC matchmaking should play against each other: when they all asked
+  // for the same side, the earliest joiners keep it and later joiners move to the other side while it has
+  // fewer humans (and room). Peers arrive sorted by join order. Party rooms keep everyone's own choice.
+  function balancedPublicPrefs(realPeers) {
+    if (partyCode || realPeers.length < 2) return realPeers;
+    const firstPref = realPeers[0].prefTeam === 'seekers' ? 'seekers' : 'hiders';
+    if (!realPeers.every((p) => (p.prefTeam === 'seekers' ? 'seekers' : 'hiders') === firstPref)) return realPeers;
+    const otherTeam = firstPref === 'seekers' ? 'hiders' : 'seekers';
+    let onFirst = 0;
+    let onOther = 0;
+    return realPeers.map((p) => {
+      if (onOther < onFirst && onOther < TEAM_SIZE) {
+        onOther++;
+        return Object.assign({}, p, { prefTeam: otherTeam });
+      }
+      onFirst++;
+      return p;
+    });
+  }
+
   // Core slot allocator: Real Human Players ALWAYS claim slots first, cancelling scheduled bots
   // or replacing already-arrived bots on their chosen team!
   function composeLobbySlots(realPeers, elapsed, forceAllArrived = false) {
@@ -2453,7 +2445,7 @@ export function createMultiplayerManager(hooks = {}) {
     const realSeekers = [];
     const usedNames = new Set();
 
-    for (const p of realPeers) {
+    for (const p of balancedPublicPrefs(realPeers)) {
       usedNames.add(p.name.toLowerCase());
       const wantHider = p.prefTeam !== 'seekers';
       const slotObj = {
@@ -2464,7 +2456,7 @@ export function createMultiplayerManager(hooks = {}) {
         spiritMap: p.spiritMap === 'auto' ? (queueCfg?.mapId || 'meadow') : (p.spiritMap || 'meadow'),
         hat: p.hat || 'none',
         elemGun: p.elemGun || 'water',
-        basePing: p.ping || 24,
+        basePing: p.ping || 0,
         joinAt: 0,
       };
       if (wantHider && realHiders.length < TEAM_SIZE) {
@@ -2518,7 +2510,6 @@ export function createMultiplayerManager(hooks = {}) {
         team: 'hiders',
         isBot: true,
         spiritMap: mapId,
-        basePing: 27,
       });
     }
     while (composed.seekers.length < TEAM_SIZE) {
@@ -2527,7 +2518,6 @@ export function createMultiplayerManager(hooks = {}) {
         name: spare[spIdx++] || randomPlayerHandle(),
         team: 'seekers',
         isBot: true,
-        basePing: 31,
       });
     }
 
@@ -2541,7 +2531,7 @@ export function createMultiplayerManager(hooks = {}) {
       hat: slot.hat || 'none',
       elemGun: slot.elemGun || 'water',
       skin: skins[i % skins.length],
-      ping: slot.basePing || 25,
+      ping: slot.isBot ? 0 : (slot.basePing || 0),
     }));
 
     const seekers = composed.seekers.map((slot, i) => ({
@@ -2553,7 +2543,7 @@ export function createMultiplayerManager(hooks = {}) {
       hat: slot.hat || 'none',
       elemGun: slot.elemGun || 'water',
       seekerKind: sKinds[i % sKinds.length],
-      ping: slot.basePing || 28,
+      ping: slot.isBot ? 0 : (slot.basePing || 0),
     }));
 
     const bothHumanSides = composed.hasHumanHiders && composed.hasHumanSeekers;
@@ -2579,7 +2569,7 @@ export function createMultiplayerManager(hooks = {}) {
     currentRound = 1;
     const meta = hooks.getWorldMeta ? hooks.getWorldMeta(mapId) : {};
     queueCfg = { mode, mapId, spiritMap: spiritMap || 'auto', elemGun: elemGun || 'water', worldTitle: '', maxSec: 30 };
-    schedule = buildNaturalBackfillSchedule(30, [getPlayerName()], mapId, meta.mapOrder);
+    schedule = buildAiFillSchedule(0, [getPlayerName()], mapId, meta.mapOrder);
     const me = {
       actorId: 'local',
       name: getPlayerName(),
@@ -2587,7 +2577,7 @@ export function createMultiplayerManager(hooks = {}) {
       spiritMap: spiritMap || 'auto',
       hat: 'none',
       elemGun: elemGun || 'water',
-      ping: 22,
+      ping: 0,
     };
     const composed = composeLobbySlots([me], 30, true);
     const r = finalizeRosterFromComposed(composed, [me], mapId, meta, `instant_${Date.now().toString(36)}`, 'local');
@@ -2607,73 +2597,89 @@ export function createMultiplayerManager(hooks = {}) {
     }
   }
 
+  // Why matchmaking is running without game servers: '' (it is not), 'offline' (the device has no network) or
+  // 'unreachable' (the device is online, but Photon and the relay brokers could not be reached).
+  function getOfflineReason() {
+    if (isNetworkOffline()) return 'offline';
+    if (offlineFallback || (transport ? transport.kind === 'shared-local' : false)) return 'unreachable';
+    return '';
+  }
+
   function isOffline() {
-    return isNetworkOffline() || offlineFallback || (transport ? transport.kind === 'shared-local' : false);
+    return getOfflineReason() !== '';
   }
 
-  function computeQueueStatusText(elapsed, maxSec, filledCount, worldTitle, realCount = 1) {
-    const isPhoton = transport && transport.kind === 'photon-cloud';
-    const offlineNow = isOffline();
-    if (offlineNow) {
-      if (filledCount >= TEAM_SIZE * 2) return '📡 Offline Mode — Launching solo 5v5 with smart AI squad!';
-      return `📡 Offline Mode — No internet connection detected. Filling AI squad (${filledCount}/10)…`;
-    }
+  // Transport tier for analytics: 'photon' | 'relay' | 'offline' (device has no network) | 'local' (online, but no
+  // server room joined — the BroadcastChannel fallback, or a solo AI match locked before any server answered).
+  function transportTier() {
+    if (isNetworkOffline()) return 'offline';
+    if (!transport || !transport.isJoined()) return 'local';
+    const kind = transport.kind;
+    if (kind === 'photon-cloud') return 'photon';
+    if (kind === 'global-cloud') return 'relay';
+    return 'local';
+  }
+
+  function computeQueueStatusText(elapsed, worldTitle, realCount = 1) {
+    const reason = getOfflineReason();
+    if (reason === 'offline') return '📡 Offline — playing with AI';
+    if (reason === 'unreachable') return "Couldn't reach game servers — playing with AI";
+    // Until a server room is joined nobody can be found, so say so instead of "looking for players".
+    const connecting = !(transport && transport.isJoined());
+    const aiNote = elapsed < 0.9 ? '' : ' · AI fills the rest';
     if (partyCode) {
-      if (filledCount >= TEAM_SIZE * 2) return `Party ${partyCode} full (10/10) — Launching 5v5 match!`;
-      if (elapsed < 0.9 && !(transport && transport.isJoined())) {
-        return `Connecting Party Room ${partyCode}…`;
-      }
-      return `Party Room ${partyCode} · ${realCount} friend${realCount === 1 ? '' : 's'} + AI backfill (${filledCount}/10) in ${worldTitle}…`;
+      if (connecting) return `Connecting Party Room ${partyCode}…${aiNote}`;
+      return `Party Room ${partyCode} · ${realCount} friend${realCount === 1 ? '' : 's'} · AI fills the rest in ${worldTitle}…`;
     }
-    if (filledCount >= TEAM_SIZE * 2) return 'Lobby full (10/10) — Launching 5v5 match!';
-    if (elapsed < 0.9 && !(transport && transport.isJoined())) {
-      return isPhoton ? 'Connecting to global matchmaking…' : 'Connecting to global cloud relay…';
-    }
-    if (realCount >= 2 && filledCount <= 4) return `Live lobby · ${filledCount}/10 players in ${worldTitle}…`;
-    if (filledCount <= 2) return `Searching ${worldTitle} · Waiting for players (${filledCount}/10)…`;
-    if (filledCount <= 6) return `Players joining ${worldTitle} (${filledCount}/10)…`;
-    if (filledCount <= 8) return `Filling remaining 5v5 slots (${filledCount}/10)…`;
-    return `Almost full · Waiting for final player (${filledCount}/10)…`;
+    if (connecting) return `Connecting to matchmaking…${aiNote}`;
+    const found = `${realCount} player${realCount === 1 ? '' : 's'} found`;
+    if (realCount >= 2) return `Live lobby · ${found} · waiting for more · AI fills the rest`;
+    return `Looking for players… ${found} · AI fills the rest`;
   }
 
-  function buildQueueSnapshot(realPeers, elapsed, maxSec, worldTitle) {
+  function buildQueueSnapshot(realPeers, elapsed, maxSec, worldTitle, lockSec = maxSec) {
     const composed = composeLobbySlots(realPeers, elapsed, false);
-    const jitterStep = Math.floor(elapsed * 0.7);
-    const formatPreviewSlot = (s, idx) => {
-      // Subtle ±2ms realistic live ping fluctuation + brief 0.55s "joining" handshake on newly arrived players!
-      const wave = ((idx * 7 + jitterStep + s.name.charCodeAt(0)) % 5) - 2;
-      const livePing = Math.max(12, (s.basePing || 26) + wave);
-      const isJoining = s.joinAt > 0 && (elapsed - s.joinAt) < 0.55;
-      return {
-        actorId: s.actorId,
-        name: s.name,
-        spiritMap: s.spiritMap || queueCfg?.mapId || 'meadow',
-        hat: s.hat || 'none',
-        ping: livePing,
-        joining: isJoining,
-        isSelf: s.actorId === myActorId,
-        isBot: !!s.isBot,
-      };
-    };
+    const offlineReason = getOfflineReason();
+    // Pings are only meaningful for humans on a joined server connection; AI fill-ins never show one.
+    const showPings = !offlineReason && Boolean(transport && transport.isJoined());
+    const formatPreviewSlot = (s) => ({
+      actorId: s.actorId,
+      name: s.name,
+      spiritMap: s.spiritMap || queueCfg?.mapId || 'meadow',
+      hat: s.hat || 'none',
+      ping: s.isBot || !showPings ? 0 : (s.basePing || 0),
+      isSelf: s.actorId === myActorId,
+      isBot: !!s.isBot,
+    });
 
     const hPreview = composed.hiders.map(formatPreviewSlot);
     const sPreview = composed.seekers.map(formatPreviewSlot);
     const filledCount = hPreview.length + sPreview.length;
-    const offlineNow = isOffline();
+    const aiCount = [...hPreview, ...sPreview].filter((p) => p.isBot).length;
 
     return {
       elapsed: Math.min(maxSec, elapsed),
       maxSec,
+      lockSec,
       filledCount,
       humanCount: realPeers.length,
+      aiCount,
       lobbyFull: filledCount >= TEAM_SIZE * 2,
       partyCode: partyCode || '',
       hiders: hPreview,
       seekers: sPreview,
-      offline: offlineNow,
+      offline: Boolean(offlineReason),
+      offlineReason,
       region: '',
-      statusText: computeQueueStatusText(elapsed, maxSec, filledCount, worldTitle, realPeers.length),
+      statusText: computeQueueStatusText(elapsed, worldTitle, realPeers.length),
     };
+  }
+
+  // Rosters can arrive from any room member, so names are cleaned like every other network name.
+  function sanitizeRosterNames(roster) {
+    for (const slot of [...(roster.hiders || []), ...(roster.seekers || [])]) {
+      if (slot) slot.name = sanitizeGamertag(slot.name) || (slot.isBot ? 'AI' : 'Player');
+    }
   }
 
   function handleLockedRoster(roster) {
@@ -2681,11 +2687,21 @@ export function createMultiplayerManager(hooks = {}) {
     clearInterval(queueTickTimer);
     queueTickTimer = null;
 
-    myActorId = transport ? transport.myActorId() : myActorId;
+    // Only a joined transport has a room actor id. One that never joined (Photon and the relay both unreachable)
+    // still hands out a random id that matches no roster slot, which used to start the round with no player at all.
+    // In that case keep the id the roster was composed with.
+    if (transport && transport.isJoined()) myActorId = transport.myActorId();
     currentRound = roster.roundNumber || 1;
+    sanitizeRosterNames(roster);
     roster.localActorId = myActorId;
     activeRoster = roster;
     remoteTargets.clear();
+    lastQueueResult = {
+      waitMs: Math.max(0, Math.round(performance.now() - queueEnteredMs)),
+      humans: roster.humanCount || 1,
+      bots: [...(roster.hiders || []), ...(roster.seekers || [])].filter((p) => p && p.isBot).length,
+      transport: transportTier(),
+    };
 
     // Free cloud relay traffic when solo-backfilled (1 human + 9 smart AI)!
     if ((roster.humanCount || 1) <= 1) {
@@ -2737,19 +2753,28 @@ export function createMultiplayerManager(hooks = {}) {
     transport.sendEvent(code, tagged, toAll);
   }
 
+  // AI fill-ins finish appearing by the time a solo queue locks, so the 10 slots are full when the match starts.
+  function aiFillSec(maxSec) {
+    return Math.min(maxSec, PHOTON_CONFIG.soloQueueSeconds || 3);
+  }
+
+  // Humans in the queue room right now (just this player while the transport has not joined a room).
+  function currentQueuePeers() {
+    if (transport && transport.isJoined() && transport.getPeers().length) return transport.getPeers();
+    return [{
+      actorId: myActorId,
+      name: getPlayerName(),
+      prefTeam: queueCfg.mode === 'seek' ? 'seekers' : 'hiders',
+      spiritMap: queueCfg.spiritMap || 'auto',
+      hat: queueCfg.hat || 'none',
+      elemGun: queueCfg.elemGun || 'water',
+      ping: 0,
+    }];
+  }
+
   function lockQueueAsMaster(forceAll = true) {
     if (state !== 'queue' || !queueCfg) return;
-    const peers = transport && transport.isJoined() && transport.getPeers().length
-      ? transport.getPeers()
-      : [{
-          actorId: myActorId,
-          name: getPlayerName(),
-          prefTeam: queueCfg.mode === 'seek' ? 'seekers' : 'hiders',
-          spiritMap: queueCfg.spiritMap || 'auto',
-          hat: queueCfg.hat || 'none',
-          elemGun: queueCfg.elemGun || 'water',
-          ping: 22,
-        }];
+    const peers = currentQueuePeers();
     const elapsed = (performance.now() - queueStartMs) / 1000;
     const meta = hooks.getWorldMeta ? hooks.getWorldMeta(queueCfg.mapId) : {};
     if (transport) transport.lockRoom();
@@ -2771,43 +2796,24 @@ export function createMultiplayerManager(hooks = {}) {
 
   function tickQueue() {
     if (state !== 'queue' || !queueCfg) return;
-    const nowMs = performance.now();
     const maxSec = queueCfg.maxSec;
-    const elapsed = (nowMs - queueStartMs) / 1000;
+    const elapsed = (performance.now() - queueStartMs) / 1000;
     const joined = transport && transport.isJoined();
     const isMaster = !joined || transport.isMaster();
 
     if (!isMaster) return;
 
-    const peers = joined && transport.getPeers().length
-      ? transport.getPeers()
-      : [{
-          actorId: myActorId,
-          name: getPlayerName(),
-          prefTeam: queueCfg.mode === 'seek' ? 'seekers' : 'hiders',
-          spiritMap: queueCfg.spiritMap || 'auto',
-          hat: queueCfg.hat || 'none',
-          elemGun: queueCfg.elemGun || 'water',
-          ping: 23,
-        }];
-
-    const snap = buildQueueSnapshot(peers, elapsed, maxSec, queueCfg.worldTitle);
+    const peers = currentQueuePeers();
+    // Alone in the room after soloQueueSeconds: start now with labelled AI instead of padding the wait.
+    // With another human already here (or expected back for a rematch), keep the full window open for more humans.
+    const lockAtSec = peers.length >= 2 || queueCfg.waitForHumans ? maxSec : aiFillSec(maxSec);
+    const snap = buildQueueSnapshot(peers, elapsed, maxSec, queueCfg.worldTitle, lockAtSec);
     hooks.onQueueTick?.(snap);
     if (joined && peers.length >= 2) {
       transport.sendEvent(EVT_QUEUE_SNAPSHOT, snap, false);
     }
 
-    if (snap.filledCount >= TEAM_SIZE * 2) {
-      if (!lobbyFullSinceMs) lobbyFullSinceMs = nowMs;
-      // Hold 0.80s once 10/10 fills so the 10th player's arrival animation settles cleanly
-      if (nowMs - lobbyFullSinceMs >= 800 || elapsed >= maxSec - 0.05) {
-        lockQueueAsMaster(true);
-      }
-      return;
-    }
-
-    lobbyFullSinceMs = 0;
-    if (elapsed >= maxSec - 0.05) {
+    if (peers.length >= TEAM_SIZE * 2 || elapsed >= lockAtSec - 0.05) {
       lockQueueAsMaster(true);
     }
   }
@@ -2865,7 +2871,7 @@ export function createMultiplayerManager(hooks = {}) {
     queueTickTimer = null;
     currentRound = 1;
     queueStartMs = performance.now() - 30000;
-    lobbyFullSinceMs = 0;
+    queueEnteredMs = performance.now();
 
     const meta = hooks.getWorldMeta ? hooks.getWorldMeta(targetMapId) : {};
     queueCfg = {
@@ -2877,8 +2883,8 @@ export function createMultiplayerManager(hooks = {}) {
       worldTitle: loadout.worldTitle,
       maxSec: 30,
     };
-    schedule = buildNaturalBackfillSchedule(
-      30,
+    schedule = buildAiFillSchedule(
+      0,
       effectivePeers.map((p) => p.name),
       targetMapId,
       meta.mapOrder
@@ -2978,16 +2984,7 @@ export function createMultiplayerManager(hooks = {}) {
           const newMaster = remCount <= 1 || !transport || !transport.isJoined()
             ? myActorId
             : transport.masterActorId();
-          activeRoster.masterActorId = newMaster;
-          for (const slot of [...(activeRoster.hiders || []), ...(activeRoster.seekers || [])]) {
-            if (slot && slot.actorId === leftActorId) slot.isBot = true;
-          }
-          const liveHumans = [...(activeRoster.hiders || []), ...(activeRoster.seekers || [])]
-            .filter((p) => p && !p.isBot).length;
-          activeRoster.humanCount = Math.max(1, liveHumans);
-          activeRoster.isLiveRoom = activeRoster.humanCount >= 2;
-          activeRoster.hasHumanHiders = (activeRoster.hiders || []).some((p) => p && !p.isBot);
-          activeRoster.hasHumanSeekers = (activeRoster.seekers || []).some((p) => p && !p.isBot);
+          convertRosterHumansToAi([leftActorId], newMaster);
 
           for (const [ch] of remoteTargets) {
             if (ch?.userData?.actor?.id === leftActorId) remoteTargets.delete(ch);
@@ -3011,10 +3008,13 @@ export function createMultiplayerManager(hooks = {}) {
       onTransportFallback() {
         if (state !== 'queue' && !partyCode) return;
         if (tier === 'photon-cloud' && !isNetworkOffline()) {
+          hooks.onNetEvent?.('fallback', { from: 'photon', to: 'relay' });
           transport = createGlobalCloudRelayTransport(attachTransportCallbacks(startOpts, 'global-cloud'));
           transport.connectAndJoin(startOpts);
           return;
         }
+        hooks.onNetEvent?.('fallback', { from: tier === 'photon-cloud' ? 'photon' : 'relay', to: 'local' });
+        if (!isNetworkOffline()) hooks.onNetEvent?.('unreachable', {});
         offlineFallback = true;
         transport = createLocalRoomTransport(attachTransportCallbacks(startOpts, 'shared-local'));
         transport.connectAndJoin(startOpts);
@@ -3128,7 +3128,7 @@ export function createMultiplayerManager(hooks = {}) {
       state = 'queue';
       currentRound = 1;
       queueStartMs = performance.now();
-      lobbyFullSinceMs = 0;
+      queueEnteredMs = queueStartMs;
       queueCfg = {
         mode,
         mapId: effectiveMapId,
@@ -3141,7 +3141,7 @@ export function createMultiplayerManager(hooks = {}) {
 
       const existingPeers = transport && transport.isJoined() ? transport.getPeers() : [];
       const excludeNames = existingPeers.length ? existingPeers.map((p) => p.name) : [getPlayerName()];
-      schedule = buildNaturalBackfillSchedule(maxSec, excludeNames, effectiveMapId, meta.mapOrder);
+      schedule = buildAiFillSchedule(aiFillSec(maxSec), excludeNames, effectiveMapId, meta.mapOrder);
 
       if (transport && transport.isJoined() && transport.partyCode?.() === partyCode) {
         myActorId = transport.myActorId();
@@ -3178,9 +3178,11 @@ export function createMultiplayerManager(hooks = {}) {
     myActorId = 'local';
     currentRound = 1;
     queueStartMs = performance.now();
-    lobbyFullSinceMs = 0;
-    queueCfg = { mode, mapId, spiritMap, hat, elemGun, worldTitle, maxSec };
-    schedule = buildNaturalBackfillSchedule(maxSec, [getPlayerName()], mapId, meta.mapOrder);
+    queueEnteredMs = queueStartMs;
+    // A rematch of a match that had other humans expects them back, so it keeps the full window open for them.
+    const waitForHumans = Boolean(rematchRoom) && (lastQueueResult?.humans || 1) >= 2;
+    queueCfg = { mode, mapId, spiritMap, hat, elemGun, worldTitle, maxSec, waitForHumans };
+    schedule = buildAiFillSchedule(aiFillSec(maxSec), [getPlayerName()], mapId, meta.mapOrder);
 
     const myMeta = {
       name: getPlayerName(),
@@ -3302,6 +3304,38 @@ export function createMultiplayerManager(hooks = {}) {
 
   function isLiveSession() {
     return state === 'live' && !!transport && transport.isJoined();
+  }
+
+  // These humans are gone from the match: their roster slots are AI from now on.
+  function convertRosterHumansToAi(actorIds, newMasterId) {
+    if (!activeRoster) return;
+    const all = [...(activeRoster.hiders || []), ...(activeRoster.seekers || [])];
+    activeRoster.masterActorId = newMasterId;
+    for (const slot of all) {
+      if (slot && actorIds.includes(slot.actorId)) slot.isBot = true;
+    }
+    activeRoster.humanCount = Math.max(1, all.filter((p) => p && !p.isBot).length);
+    activeRoster.isLiveRoom = activeRoster.humanCount >= 2;
+    activeRoster.hasHumanHiders = (activeRoster.hiders || []).some((p) => p && !p.isBot);
+    activeRoster.hasHumanSeekers = (activeRoster.seekers || []).some((p) => p && !p.isBot);
+  }
+
+  // Leaves the live room at once and plays on alone against AI. Peers receive LEAVE and run their usual AI
+  // takeover; here every remote human becomes a local AI through the same hook a departing peer triggers.
+  // Used when the app goes to the background: a hidden page stops its frame loop, and a room master that stops
+  // simulating freezes every bot on every peer (and rewinds their clocks when it comes back).
+  function leaveLiveSessionToSolo() {
+    if (!isLiveSession() || !activeRoster) return [];
+    const remoteHumans = [...(activeRoster.hiders || []), ...(activeRoster.seekers || [])]
+      .filter((p) => p && !p.isBot && p.actorId !== myActorId)
+      .map((p) => p.actorId);
+    transport.leave();
+    transport = null;
+    state = 'solo_match';
+    convertRosterHumansToAi(remoteHumans, myActorId);
+    remoteTargets.clear();
+    for (const id of remoteHumans) hooks.onRemotePeerLeft?.(id, true, myActorId, { selfLeft: true });
+    return remoteHumans;
   }
 
   function isMaster() {
@@ -3562,7 +3596,6 @@ export function createMultiplayerManager(hooks = {}) {
   function leaveSession(opts = {}) {
     clearInterval(queueTickTimer);
     queueTickTimer = null;
-    lobbyFullSinceMs = 0;
     currentRound = 1;
     remoteTargets.clear();
     state = 'idle';
@@ -3625,8 +3658,12 @@ export function createMultiplayerManager(hooks = {}) {
     resetForNextRound,
     markMatchStarted,
     isLiveSession,
+    leaveLiveSessionToSolo,
     isMaster,
     isOffline,
+    getOfflineReason,
+    getLastQueueResult: () => (lastQueueResult ? Object.assign({}, lastQueueResult) : null),
+    transportTier,
     isNetworkOffline,
     update,
     broadcastShot,

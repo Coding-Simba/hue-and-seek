@@ -15,17 +15,17 @@ import { buildHeroCottage, mergeStatic } from './hero_cottage.js';
 import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createEndCinematic } from './end_cinematic.js';
 import { createWorldOptimizer } from './world_optimizer.js?v=6';
-import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager } from './ai_brains.js?v=15';
-import { PHOTON_CONFIG } from './photon_config.js?v=6';
-import { createMultiplayerManager } from './multiplayer.js?v=18';
+import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager } from './ai_brains.js?v=16';
+import { PHOTON_CONFIG } from './photon_config.js?v=7';
+import { createMultiplayerManager } from './multiplayer.js?v=19';
 import { createHiderTricksManager, playTauntPreview } from './hider_tricks.js?v=10';
 import { createSeekerGadgetsManager } from './seeker_gadgets.js?v=11';
 import { createWorldEventsManager } from './world_events.js?v=5';
-import { createMatchFlowManager } from './match_flow.js?v=8';
+import { createMatchFlowManager } from './match_flow.js?v=9';
 import { createViralHighlightsManager } from './viral_highlights.js?v=9';
 import { createProgressionManager } from './progression.js?v=12';
 import { createCloudSave } from './cloud_save.js?v=3';
-import { createAnalytics } from './analytics.js?v=1';
+import { createAnalytics } from './analytics.js?v=2';
 import { CLOUD_CONFIG } from './cloud_config.js?v=1';
 import { createElementalGunsManager, ELEMENTAL_GUN_SPECS, getElementSpec } from './elemental_guns.js?v=14';
 import {
@@ -64,14 +64,14 @@ import {
   buildMeadowFeatures,
 } from './world/meadow_features.js?v=5';
 import { createMobileControlsManager } from './mobile_controls.js?v=11';
-import { createMobileLobbyManager } from './mobile_lobby.js?v=12';
+import { createMobileLobbyManager } from './mobile_lobby.js?v=13';
 import { createMobilePerfManager, probeHalfFloatSupport } from './mobile_perf.js?v=8';
 import { createSeekerSkyDropManager } from './seeker_skydrop.js?v=9';
 import { createTutorialManager } from './tutorial.js?v=3';
 const GAME_VERSION = '8.4.0';
 import { createHueLayerManager, HUE_RULES } from './hue_layer.js?v=4';
 import { createStatusFxManager } from './status_fx.js?v=1';
-import { createGenreKingManager } from './genre_king.js?v=2';
+import { createGenreKingManager } from './genre_king.js?v=3';
 import { createPainterlyGfxManager, buildReliefBumpTexture, buildPBRMapsFromCanvas } from './painterly_gfx.js?v=4';
 import { createTier1VisualsManager, GRASS_BEND_UNIFORM_DECL, GRASS_BEND_VERTEX_GLSL } from './tier1_visuals.js?v=2';
 import { createNextGenRendererBridge, createNextGenAssetLoader, probeWebGPUAdapter } from './nextgen_pipeline.js?v=2';
@@ -82,6 +82,18 @@ THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
 let analytics = null;
+
+// Analytics `variant`: which rules the player's matches use ('classic' | 'quick'). Only Classic exists so far,
+// so the lobby preference and the running match always agree.
+function rulesVariant() {
+  return 'classic';
+}
+
+// Network health telemetry: k = 'fallback' | 'unreachable' | 'peer_left' | 'left_hidden' | 'roster_rescue'.
+function trackNetEvent(k, props = {}) {
+  if (analytics) analytics.track('net_event', Object.assign({ k }, props));
+}
+
 let hiderTricks = null, seekerGadgets = null, worldEvents = null, matchFlow = null, viralHighlights = null, progression = null, elementalGuns = null, hueLayer = null, statusFx = null, cloudSave = null, genreKing = null, painterlyGfx = null, tier1Visuals = null, nextGenBridge = null, nextGenAssets = null;
 let mobileControls = null, mobileLobby = null, mobilePerf = null, seekerSkyDrop = null, tutorial = null;
 let endRoundTO = 0, nonMasterEndTO = 0, nervesToastTO = 0;
@@ -3988,16 +4000,22 @@ async function initAll() {
   if (tutorial) tutorial.syncLobbyBadges();
   if (mobileLobby) mobileLobby.refresh();
   READY = true;
+  trackBootReady();
   { const bg = $('worldLoadingBg'); if (bg) { requestAnimationFrame(() => requestAnimationFrame(() => { bg.classList.add('done'); setTimeout(() => bg.remove(), 900); })); } }
   if (MP && typeof MP.checkUrlPartyInvite === 'function') {
     MP.checkUrlPartyInvite();
   }
+}
+// Time from page navigation to a playable lobby (READY).
+function trackBootReady() {
+  if (analytics) analytics.track('boot_ready', { ms: Math.round(performance.now()) });
 }
 initAll().catch((err) => {
   console.error('[initAll] fatal startup error:', err);
   try { renderWorldPickerUI(); } catch {}
   try { selectMap('meadow', { allowGuest: true }); } catch {}
   READY = true;
+  trackBootReady();
   try { $('worldLoadingBg')?.remove(); } catch {}
 });
 
@@ -4178,6 +4196,15 @@ const gun = new THREE.Group();
   gun.scale.setScalar(0.62); gun.position.set(0.26, -0.24, -0.5); gun.visible = false; camera.add(gun);
 }
 
+// Small "AI" chip that marks bots wherever names are rendered as HTML (feed, queue, VS, results).
+const AI_TAG_HTML = '<span class="ai-tag" title="Computer-controlled player">AI</span>';
+
+// Feed label for a character: its escaped name (names come from other players) plus the AI chip for bots.
+function feedActorHtml(ch, fallback = 'Spirit') {
+  const act = ch?.userData?.actor;
+  return `<b>${escHtml(act?.name || fallback)}</b>${act?.isBot ? ` ${AI_TAG_HTML}` : ''}`;
+}
+
 function pushFeed(icon, html, kind = 'info') {
   const box = $('feed');
   if (!box) return;
@@ -4206,11 +4233,25 @@ function attachActorMeta(ch, { id, name, team, isBot, isLocal = false, isRemote 
     eliminated: false,
   };
   if (showTag) {
-    const tag = makeNameplateSprite(THREE, name, team);
+    const tag = makeNameplateSprite(THREE, name, team, { isBot: !!isBot });
     ch.add(tag);
     ch.userData.nameplate = tag;
   }
   return ch;
+}
+
+// A human left and AI took over their character: swap the teammate nameplate for one with the AI chip.
+function relabelNameplateAsAi(ch) {
+  const old = ch?.userData?.nameplate;
+  const act = ch?.userData?.actor;
+  if (!old || !act) return;
+  const tag = makeNameplateSprite(THREE, act.name, act.team, { isBot: true });
+  tag.visible = old.visible;
+  ch.remove(old);
+  old.material?.map?.dispose?.();
+  old.material?.dispose?.();
+  ch.add(tag);
+  ch.userData.nameplate = tag;
 }
 
 function findSafeSpawn(prefX, prefZ, r = 0.52, avoid = [], minSep = 1.32, refY = 'auto') {
@@ -4811,7 +4852,7 @@ function initQueueSlotsDOM() {
       row.className = 'q-slot empty';
       row.style.setProperty('--row-delay', `${(i * 0.16).toFixed(2)}s`);
       row.dataset.actorId = '';
-      row.dataset.joining = '';
+      row.dataset.status = '';
       row.innerHTML =
         `<span class="q-slot-left"><i class="q-slot-empty-dot"></i><span class="q-slot-txt">Searching<span class="q-dots"><i>.</i><i>.</i><i>.</i></span></span></span>` +
         `<span class="q-slot-right"></span>`;
@@ -4820,47 +4861,79 @@ function initQueueSlotsDOM() {
   }
 }
 
-function syncOfflineNoticeUI(forceOffline = null) {
-  const isOff = forceOffline !== null
-    ? Boolean(forceOffline)
-    : ((typeof navigator !== 'undefined' && navigator.onLine === false) || (MP && typeof MP.isOffline === 'function' && MP.isOffline()));
+// Honest connection copy: a device with no network is "offline"; a device that is online but cannot reach the
+// game servers is told exactly that ("No internet" would be false and send players to check the wrong thing).
+const OFFLINE_COPY = {
+  offline: {
+    notice: '📡 Offline — playing with AI',
+    pill: 'OFFLINE · PLAYING WITH AI',
+    dotTitle: 'Offline — playing with AI',
+  },
+  unreachable: {
+    notice: "Couldn't reach game servers — playing with AI",
+    pill: 'SERVERS UNREACHABLE · AI MATCH',
+    dotTitle: "Couldn't reach game servers — playing with AI",
+  },
+};
+
+// '' (online), 'offline' (no network on the device) or 'unreachable' (online, game servers unreachable).
+function currentOfflineReason() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'offline';
+  return MP && typeof MP.getOfflineReason === 'function' ? MP.getOfflineReason() : '';
+}
+
+// `reasonOrFlag`: an offline reason, or a boolean (true = device offline, false = online), or null to work it out.
+function syncOfflineNoticeUI(reasonOrFlag = null) {
+  const reason = reasonOrFlag === true
+    ? 'offline'
+    : (reasonOrFlag === false ? '' : (typeof reasonOrFlag === 'string' ? reasonOrFlag : currentOfflineReason()));
+  const copy = OFFLINE_COPY[reason] || null;
+  const isOff = Boolean(copy);
   const lobBan = $('lobbyOfflineBanner');
-  if (lobBan) lobBan.classList.toggle('hidden', !isOff);
+  if (lobBan) {
+    lobBan.classList.toggle('hidden', !isOff);
+    if (copy) lobBan.textContent = copy.notice;
+  }
   const lobDot = $('lobbyOnlineDot');
   if (lobDot) {
     lobDot.classList.toggle('is-offline', isOff);
-    lobDot.title = isOff ? 'Offline Mode — Solo AI Squad' : 'Global 5v5 Matchmaking';
+    lobDot.title = copy ? copy.dotTitle : 'Online matchmaking';
   }
   const qPill = $('qTopPill');
   if (qPill) qPill.classList.toggle('is-offline', isOff);
   const qDot = $('qOnlineDot');
   if (qDot) qDot.classList.toggle('is-offline', isOff);
   const qTxt = $('qMatchPillText');
-  if (qTxt) qTxt.textContent = isOff ? 'OFFLINE MODE · AI SQUAD' : 'ONLINE MATCHMAKING';
+  if (qTxt) qTxt.textContent = copy ? copy.pill : 'ONLINE MATCHMAKING';
   const qNote = $('qOfflineNotice');
-  if (qNote) qNote.classList.toggle('hidden', !isOff);
+  if (qNote) {
+    qNote.classList.toggle('hidden', !isOff);
+    if (copy) qNote.textContent = copy.notice;
+  }
   if (mobileLobby && typeof mobileLobby.setOfflineState === 'function') {
-    mobileLobby.setOfflineState(isOff);
+    mobileLobby.setOfflineState(isOff, reason);
   }
   return isOff;
 }
 
 if (typeof window !== 'undefined') {
   window.addEventListener('offline', () => {
-    syncOfflineNoticeUI(true);
-    hint('📡 You are offline — Playing in Offline Mode with smart AI squad!', 4200);
+    syncOfflineNoticeUI('offline');
+    hint(OFFLINE_COPY.offline.notice, 4200);
   });
   window.addEventListener('online', () => {
     syncOfflineNoticeUI(false);
-    hint('🌐 Back online! Global 5v5 matchmaking is ready.', 2800);
+    hint('🌐 Back online — matchmaking is ready.', 2800);
   });
 }
 
 function renderQueueScreen(snap) {
   if (!snap || !$('queueScreen')) return;
-  syncOfflineNoticeUI(Boolean(snap.offline));
+  syncOfflineNoticeUI(typeof snap.offlineReason === 'string' ? snap.offlineReason : Boolean(snap.offline));
   if ($('qTimer')) $('qTimer').textContent = fmtQueueSec(snap.elapsed);
-  if ($('qMaxLbl')) $('qMaxLbl').textContent = `max ${fmtQueueSec(snap.maxSec || 30)}`;
+  // The longest this queue can still take: the short solo lock, or the full window once other humans are here.
+  const lockSec = snap.lockSec || snap.maxSec || 30;
+  if ($('qMaxLbl')) $('qMaxLbl').textContent = `max ${fmtQueueSec(lockSec)}`;
   if ($('qStatus')) $('qStatus').textContent = snap.statusText || 'Searching…';
 
   const filled = snap.filledCount || 1;
@@ -4870,13 +4943,15 @@ function renderQueueScreen(snap) {
   // Smooth SVG progress ring tracks player fill (10%..100%) blended gently with elapsed search progress
   const arc = $('qDialArc');
   if (arc) {
-    const fillFrac = clamp(Math.max(filled / (TEAM_SIZE * 2), (snap.elapsed || 0) / Math.max(1, (snap.maxSec || 30) * 1.12)), 0.08, 1);
+    const fillFrac = clamp(Math.max(filled / (TEAM_SIZE * 2), (snap.elapsed || 0) / Math.max(1, lockSec * 1.12)), 0.08, 1);
     arc.style.strokeDashoffset = (144.5 * (1 - fillFrac)).toFixed(1);
   }
   if ($('qDialIcon')) $('qDialIcon').textContent = isFull ? '🎉' : '✨';
 
   const qf = $('qFilled');
   if (qf) qf.textContent = String(filled);
+  const qfLbl = $('qFilledLbl');
+  if (qfLbl) qfLbl.textContent = snap.aiCount > 0 ? `/ 10 · ${snap.aiCount} AI` : '/ 10 Players';
   if (filled !== prevQueueFilled) {
     if (filled > prevQueueFilled && prevQueueFilled > 0) {
       audio.tap();
@@ -4896,7 +4971,13 @@ function renderQueueScreen(snap) {
   if ($('qHiderCount')) $('qHiderCount').textContent = `${hList.length} / ${TEAM_SIZE}`;
   if ($('qSeekerCount')) $('qSeekerCount').textContent = `${sList.length} / ${TEAM_SIZE}`;
 
-  // Persistent DOM diff update: ONLY touch a slot node when its occupant changes or ping updates!
+  // Right-hand status of a row: AI fill-ins get the AI chip and never a ping; humans show a measured ping
+  // only when the snapshot carries one (connected to a real server).
+  const slotStatusHtml = (p) => (p.isBot
+    ? AI_TAG_HTML
+    : `<i class="q-ready-dot"></i>${p.ping > 0 ? `<span class="q-ping">${Math.round(p.ping)}ms</span>` : ''}`);
+
+  // Persistent DOM diff update: ONLY touch a slot node when its occupant or status changes!
   // Never wipes innerHTML on unchanged slots, so animations never twitch or reset!
   const updateCol = (elId, list, isSeekerCol) => {
     const box = $(elId);
@@ -4912,7 +4993,7 @@ function renderQueueScreen(snap) {
       if (!p) {
         if (prevId !== '') {
           row.dataset.actorId = '';
-          row.dataset.joining = '';
+          row.dataset.status = '';
           row.className = 'q-slot empty';
           row.innerHTML =
             `<span class="q-slot-left"><i class="q-slot-empty-dot"></i><span class="q-slot-txt">Searching<span class="q-dots"><i>.</i><i>.</i><i>.</i></span></span></span>` +
@@ -4921,8 +5002,9 @@ function renderQueueScreen(snap) {
         continue;
       }
 
+      const statusHtml = slotStatusHtml(p);
       if (prevId !== nextId) {
-        // New occupant arrived (or a real player replaced a scheduled/arrived bot!)
+        // New occupant arrived (or a real player replaced an AI fill-in!)
         const wasOccupied = prevId !== '';
         const avIcon = isSeekerCol ? '💦' : (SPIRIT_EMBLEM[p.spiritMap] || '🌿');
         const avCls = isSeekerCol ? 'seeker' : 'hider';
@@ -4931,38 +5013,23 @@ function renderQueueScreen(snap) {
           : (wasOccupied ? ' just-swapped' : ' just-joined');
 
         row.dataset.actorId = nextId;
-        row.dataset.joining = p.joining ? '1' : '0';
-        row.className = `q-slot filled${p.isSelf ? ' self' : ''}${joinAnim}`;
+        row.dataset.status = statusHtml;
+        row.className = `q-slot filled${p.isSelf ? ' self' : ''}${p.isBot ? ' is-ai' : ''}${joinAnim}`;
         row.innerHTML =
           `<span class="q-slot-left">` +
           `<span class="q-mini-av ${avCls}">${avIcon}</span>` +
           `<span class="q-slot-txt">${escHtml(p.name)}</span>` +
           (p.isSelf ? '<em class="q-you">YOU</em>' : '') +
           `</span>` +
-          `<span class="q-slot-right">` +
-          (p.joining
-            ? `<span class="q-join-badge">joining…</span>`
-            : `<i class="q-ready-dot"></i><span class="q-ping">${p.ping || 24}ms</span>`) +
-          `</span>`;
+          `<span class="q-slot-right">${statusHtml}</span>`;
         continue;
       }
 
-      // Same player still in slot: only update right-hand status if 'joining' finished or ping changed!
-      const nowJoining = p.joining ? '1' : '0';
-      if (row.dataset.joining !== nowJoining) {
-        row.dataset.joining = nowJoining;
+      // Same occupant: only refresh the right-hand status when it changed (e.g. a new ping measurement).
+      if (row.dataset.status !== statusHtml) {
+        row.dataset.status = statusHtml;
         const right = row.querySelector('.q-slot-right');
-        if (right) {
-          right.innerHTML = p.joining
-            ? `<span class="q-join-badge">joining…</span>`
-            : `<i class="q-ready-dot"></i><span class="q-ping">${p.ping || 24}ms</span>`;
-        }
-      } else if (!p.joining) {
-        const pingEl = row.querySelector('.q-ping');
-        const nextPingTxt = `${p.ping || 24}ms`;
-        if (pingEl && pingEl.textContent !== nextPingTxt) {
-          pingEl.textContent = nextPingTxt;
-        }
+        if (right) right.innerHTML = statusHtml;
       }
     }
   };
@@ -4973,9 +5040,30 @@ function renderQueueScreen(snap) {
 
 function launchRosterMatch(roster) {
   if (!roster) return;
+  // The side the player asked for (round 2 swaps it); only used if the roster turns out to have no slot for us.
+  const wantMode = roster._isSwappedRound2 ? (G.mode === 'seek' ? 'hide' : 'seek') : (G.mode === 'seek' ? 'seek' : 'hide');
   const onSeekers = (roster.seekers || []).some((s) => s.actorId === roster.localActorId);
   if (onSeekers) startSeek(roster);
   else startHide(roster);
+  if (!G.player && !G.isTutorial) rescueUnplayableRoster(roster, wantMode);
+}
+
+// Watchdog: the player must ALWAYS get a controllable round. If a locked roster has no slot for this client
+// (e.g. an actor id mix-up after a transport fallback), start a local AI match on the same map instead of a
+// frozen round with no player.
+function rescueUnplayableRoster(roster, mode) {
+  console.warn('[match] roster has no slot for this player — starting a local AI match instead', roster.localActorId);
+  trackNetEvent('roster_rescue', { humans: roster.humanCount || 1 });
+  try { MP.leaveSession(); } catch (_) { /* already gone */ }
+  if (roster.mapId && MAP_REGISTRY[roster.mapId] && roster.mapId !== activeMapId) {
+    selectMap(roster.mapId, { allowGuest: true, fromPartySync: true });
+  }
+  const rescue = MP.buildInstantLocalRoster(mode, activeMapId, selectedSpirit, progression ? progression.getActiveElemGun() : 'water');
+  // The match was already counted (match_start) when the original roster locked.
+  rescue._seriesStarted = true;
+  if (matchFlow) matchFlow.startSeries(rescue);
+  if (mode === 'seek') startSeek(rescue);
+  else startHide(rescue);
 }
 
 function playVsIntro(roster, durOverride = null) {
@@ -4992,18 +5080,32 @@ function playVsIntro(roster, durOverride = null) {
 
   if ($('vsWorldTitle')) $('vsWorldTitle').textContent = def.title;
 
+  // Say exactly who is playing: "online" only when other humans are really in the match.
+  const humans = Math.max(1, roster.humanCount || 1);
+  const aiCount = [...(roster.hiders || []), ...(roster.seekers || [])].filter((p) => p && p.isBot).length;
+  if ($('vsKicker')) {
+    $('vsKicker').textContent = humans >= 2
+      ? `✨ MATCH READY · 5 VS 5 ONLINE · ${humans} PLAYERS${aiCount ? ` + ${aiCount} AI` : ''} ✨`
+      : `✨ MATCH READY · 5 VS 5 · YOU + ${aiCount} AI ✨`;
+  }
+  // Pings are only shown for humans in a live room; AI never gets one.
+  const showPings = humans >= 2;
+
   const buildCards = (arr, isSeeker) => (arr || []).map((slot, i) => {
     const isYou = slot.actorId === roster.localActorId;
+    const rightHtml = slot.isBot
+      ? AI_TAG_HTML
+      : `<i class="q-ready-dot"></i>${showPings && slot.ping > 0 ? `<span class="vs-ping">${Math.round(slot.ping)}ms</span>` : ''}`;
     const icon = isSeeker ? getElementSpec(slot.elemGun || 'water').icon : (SPIRIT_EMBLEM[slot.spiritMap] || '🌿');
     const delay = ((isSeeker ? 0.11 : 0.06) + i * 0.08).toFixed(2);
     return (
-      `<div class="vs-player${isYou ? ' is-you' : ''}" style="animation-delay:${delay}s">` +
+      `<div class="vs-player${isYou ? ' is-you' : ''}${slot.isBot ? ' is-ai' : ''}" style="animation-delay:${delay}s">` +
       `<div class="vs-p-left">` +
       `<span class="vs-avatar">${icon}</span>` +
       `<span class="vs-name">${escHtml(slot.name)}</span>` +
       (isYou ? '<span class="vs-you-pill">YOU</span>' : '') +
       `</div>` +
-      `<div class="vs-p-right"><i class="q-ready-dot"></i><span class="vs-ping">${slot.ping || 25}ms</span></div>` +
+      `<div class="vs-p-right">${rightHtml}</div>` +
       `</div>`
     );
   }).join('');
@@ -5054,6 +5156,8 @@ function playVsIntro(roster, durOverride = null) {
     if ($('vsScreen')) $('vsScreen').classList.remove('on');
     if (MP) MP.markMatchStarted();
     launchRosterMatch(roster);
+    // A live match that starts while the app is already in the background must not freeze the room.
+    leaveLiveMatchIfHidden();
   }, Math.round(dur * 1000));
 }
 
@@ -5246,8 +5350,24 @@ MP = createMultiplayerManager({
     roster._seriesStarted = true;
     if (progression) progression.resetMatchSessionCounter();
     if (matchFlow) matchFlow.startSeries(roster);
+    if (analytics) {
+      const qr = MP.getLastQueueResult() || {};
+      const variant = rulesVariant();
+      const humans = roster.humanCount || 1;
+      analytics.track('queue_result', { waitMs: qr.waitMs || 0, humans, bots: qr.bots || 0, transport: qr.transport || '', variant });
+      analytics.matchStart({
+        mode: (roster.seekers || []).some((sl) => sl.actorId === roster.localActorId) ? 'seek' : 'hide',
+        map: roster.mapId || activeMapId,
+        online: humans >= 2,
+        humans,
+        transport: qr.transport || '',
+        queueSec: Math.round((qr.waitMs || 0) / 100) / 10,
+        variant,
+      });
+    }
     playVsIntro(roster);
   },
+  onNetEvent: (k, props) => trackNetEvent(k, props),
   onRemoteShot: (pkt) => {
     const shooter = (pkt.t === 1 ? G.allSeekers?.[pkt.s] : G.allHiders?.[pkt.s]) || null;
     if (!shooter || shooter === G.player) return;
@@ -5318,8 +5438,8 @@ MP = createMultiplayerManager({
       const sender = (pkt.t === 1 ? G.allSeekers?.[pkt.s] : G.allHiders?.[pkt.s]) || null;
       if (sender && sender !== G.player && pkt.e) {
         spawn3DEmoteBubble(sender, String(pkt.e).slice(0, 4));
-        const nm = sender.userData?.actor?.name || 'Player';
-        pushFeed(pkt.e === 'GG' ? '🤝' : String(pkt.e).slice(0, 4), `<b>${nm}</b> reacted ${String(pkt.e).slice(0, 4)}`, 'ally');
+        const emo = escHtml(String(pkt.e).slice(0, 4));
+        pushFeed(pkt.e === 'GG' ? '🤝' : emo, `${feedActorHtml(sender, 'Player')} reacted ${emo}`, 'ally');
       }
       return;
     }
@@ -5390,18 +5510,24 @@ MP = createMultiplayerManager({
       });
     }
   },
-  onRemotePeerLeft: (leftActorId, nowMaster, newMasterId) => {
+  // info.selfLeft: this client left the room (app backgrounded) and is turning the others into local AI.
+  onRemotePeerLeft: (leftActorId, nowMaster, newMasterId, info = {}) => {
     if (matchFlow && matchFlow.markActorBotTakeover) {
       matchFlow.markActorBotTakeover(leftActorId, newMasterId);
     }
+    if (!info.selfLeft) trackNetEvent('peer_left', { phase: G.phase || '' });
     const all = [...(G.allHiders || []), ...(G.allSeekers || [])];
     for (const c of all) {
       if (!c || c === G.player) continue;
       const act = c.userData?.actor;
       if (!act) continue;
       if (act.id === leftActorId) {
+        if (!act.isBot && !info.selfLeft) {
+          pushFeed('👋', `<b>${escHtml(act.name || 'Player')}</b> left — AI took over`, 'info');
+        }
         // Seamless smart AI takeover so 5v5 matches never have AFK statues or stuck parachutes!
         act.isBot = true;
+        relabelNameplateAsAi(c);
         act.isRemote = !nowMaster;
         if (c.userData._remotePara) {
           if (c.userData._remotePara.parent) c.userData._remotePara.parent.remove(c.userData._remotePara);
@@ -5422,6 +5548,34 @@ MP = createMultiplayerManager({
     }
   },
 });
+
+// ---- App backgrounded during a live match ----
+// A hidden page stops requestAnimationFrame, so this client's simulation stops — and as room master, every bot it
+// drives for the other players freezes while the network heartbeat keeps the room alive (their clocks then jump
+// back when it returns). Instead, leave the live room right away: peers get LEAVE and run their AI takeover, and
+// this client keeps playing locally against AI. Solo matches simply pause, as before.
+let leftLiveWhileHidden = false;
+
+function leaveLiveMatchIfHidden() {
+  if (typeof document === 'undefined' || document.visibilityState !== 'hidden') return;
+  if (!MP || !MP.isLiveSession()) return;
+  MP.leaveLiveSessionToSolo();
+  leftLiveWhileHidden = true;
+  trackNetEvent('left_hidden', { phase: G.phase || '' });
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      leaveLiveMatchIfHidden();
+    } else if (leftLiveWhileHidden) {
+      leftLiveWhileHidden = false;
+      const msg = 'You left the live match while the app was in the background — playing on with AI';
+      hint(msg, 5200);
+      pushFeed('📴', escHtml(msg), 'warn');
+    }
+  });
+}
 
 function syncLocalElemGunToWorldAndNet(elemId) {
   if (G.player && G.mode === 'seek') {
@@ -5661,6 +5815,8 @@ try {
   analytics.start({
     level: progression ? (progression.getLevel?.() || 0) : 0,
     tutHideDone: !!(tutorial && tutorial.shouldRunFirstTime && !tutorial.shouldRunFirstTime('hide')),
+    variant: rulesVariant(),
+    build: GAME_VERSION,
   });
 } catch (_) { analytics = null; }
 
@@ -6211,7 +6367,7 @@ function startHide(roster = null) {
     roster._seriesStarted = true;
     if (progression) progression.resetMatchSessionCounter();
     if (matchFlow) matchFlow.startSeries(roster);
-    if (analytics) analytics.matchStart({ mode: 'hide', map: activeMapId, online: !!(MP && MP.isLiveSession && MP.isLiveSession()), humans: roster.humanCount || 1 });
+    if (analytics) analytics.matchStart({ mode: 'hide', map: activeMapId, online: !!(MP && MP.isLiveSession && MP.isLiveSession()), humans: roster.humanCount || 1, transport: MP.transportTier(), queueSec: 0, variant: rulesVariant() });
   }
   if (analytics) analytics.roundStart({ round: matchFlow ? matchFlow.getRoundNumber() : 1, mode: 'hide' });
   clearRound();
@@ -6346,7 +6502,7 @@ function startSeek(roster = null) {
     roster._seriesStarted = true;
     if (progression) progression.resetMatchSessionCounter();
     if (matchFlow) matchFlow.startSeries(roster);
-    if (analytics) analytics.matchStart({ mode: 'seek', map: activeMapId, online: !!(MP && MP.isLiveSession && MP.isLiveSession()), humans: roster.humanCount || 1 });
+    if (analytics) analytics.matchStart({ mode: 'seek', map: activeMapId, online: !!(MP && MP.isLiveSession && MP.isLiveSession()), humans: roster.humanCount || 1, transport: MP.transportTier(), queueSec: 0, variant: rulesVariant() });
   }
   if (analytics) analytics.roundStart({ round: matchFlow ? matchFlow.getRoundNumber() : 1, mode: 'seek' });
   clearRound();
@@ -6682,10 +6838,22 @@ function maybePromptPlayReview(didWin) {
   } catch (_) { /* ignore storage/bridge errors */ }
 }
 
+// How the local hider's round went, for analytics round_end (taken at the whistle, before any end screens).
+function localSoakSummary() {
+  const act = G.mode === 'hide' ? G.player?.userData?.actor : null;
+  const soaked = Boolean(act && act.eliminated);
+  return {
+    soaked,
+    ghostSec: soaked && act.eliminatedAt ? Math.max(0, Math.round((simNow() - act.eliminatedAt) / 100) / 10) : 0,
+    spottedReason: typeof G.spottedReason === 'string' ? G.spottedReason : '',
+  };
+}
+
 function endRound(win, title, sub, emoji, fromNet = false) {
   if (G.over) return;
   clearTimeout(nonMasterEndTO);
   nonMasterEndTO = 0;
+  const roundSoak = localSoakSummary();
   G.over = true; G.phase = 'end'; G.firing = false; G.jumpHeld = false;
   if (G.player?.userData?.inTurret) dismountTurret(G.player, true);
   audio.setProximityDanger(0);
@@ -6708,7 +6876,7 @@ function endRound(win, title, sub, emoji, fromNet = false) {
       const roundNo = matchFlow.getRoundNumber();
       const res = matchFlow.handleRoundEnd({ win, title, sub, emoji, fromNet, cinematicPlayed });
       if (analytics && !G.isTutorial) {
-        analytics.roundEnd({ round: roundNo, win: !!win, mode: G.mode });
+        analytics.roundEnd({ round: roundNo, win: !!win, mode: G.mode, variant: rulesVariant(), ...roundSoak });
         if (res && res.seriesOver) {
           const st = matchFlow.getSeriesState ? matchFlow.getSeriesState() : {};
           analytics.matchEnd({
@@ -6969,8 +7137,7 @@ function triggerEmote(emoji) {
   if (MP && MP.isLiveSession() && act) {
     MP.broadcastGadget({ k: 'emote', e: String(emoji).slice(0, 4), t: act.team === 'seekers' ? 1 : 0, s: act.slotIdx ?? 0 });
   }
-  const name = act?.name || 'You';
-  pushFeed(emoji === 'GG' ? '🤝' : emoji, `<b>${name}</b> reacted ${emoji}`, 'ally');
+  pushFeed(emoji === 'GG' ? '🤝' : escHtml(emoji), `${feedActorHtml(G.player, 'You')} reacted ${escHtml(emoji)}`, 'ally');
   const bar = $('hsEmoteBar');
   if (bar && !G.over) bar.classList.add('hidden');
   const trig = $('btnEmoteToggle');
@@ -7624,6 +7791,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
     });
   }
   u.actor.eliminated = true;
+  u.actor.eliminatedAt = now;
   if (u.ai) {
     u.ai.state = 'eliminated';
     u.ai.anim = 0;
@@ -7660,7 +7828,6 @@ function onCharHit(ch, shooterChar, netOpts = null) {
   G.found = (G.allHiders || []).filter((h) => h.userData?.actor?.eliminated).length;
   const alive = aliveHidersList();
 
-  const sName = shooterChar?.userData?.actor?.name || 'Seeker';
   const vName = u.actor?.name || 'Spirit';
   const verbCap = elemSpec.verb ? (elemSpec.verb.charAt(0).toUpperCase() + elemSpec.verb.slice(1)) : 'Soaked';
   if (isPlayerShooter && progression && !G.isTutorial) {
@@ -7671,7 +7838,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
     mobileControls.haptic('heavy');
   }
   const sameTeamAsShooter = shooterChar?.userData?.actor?.team === G.player?.userData?.actor?.team;
-  pushFeed(elemSpec.icon, `<b>${sName}</b> ${elemSpec.verb || 'soaked'} <b>${vName}</b> (${wasLabel})`, sameTeamAsShooter ? 'soak' : 'warn');
+  pushFeed(elemSpec.icon, `${feedActorHtml(shooterChar, 'Seeker')} ${elemSpec.verb || 'soaked'} ${feedActorHtml(ch, 'Spirit')} (${escHtml(wasLabel)})`, sameTeamAsShooter ? 'soak' : 'warn');
   audio.found(isPlayerVictim);
 
   if (G.mode === 'seek') {
@@ -7688,7 +7855,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
     } else if (genreKing && !u._bubbleUsed) {
       u._bubbleUsed = true;
       genreKing.trapInBubbleCage(ch);
-      pushFeed('🫧', `<b>${vName}</b> trapped in a Water Bubble (12s) — guard it from rescuing allies!`, 'soak');
+      pushFeed('🫧', `${feedActorHtml(ch, 'Spirit')} trapped in a Water Bubble (12s) — guard it from rescuing allies!`, 'soak');
     }
     return;
   }
@@ -7702,7 +7869,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
   if (!G.isTutorial && genreKing && !u._bubbleUsed && alive.length >= 1) {
     u._bubbleUsed = true;
     genreKing.trapInBubbleCage(ch);
-    pushFeed('🫧', `<b>${vName}</b> is trapped in a Water Bubble! Touch them within 12s to RESCUE!`, 'warn');
+    pushFeed('🫧', `${feedActorHtml(ch, 'Spirit')} is trapped in a Water Bubble! Touch them within 12s to RESCUE!`, 'warn');
     if (isPlayerVictim) {
       hint('🫧 Trapped in a Water Bubble for 12s! Call an ally to pop you free!', 3200);
     }
@@ -8029,8 +8196,20 @@ $('btnFire').addEventListener('pointerdown', (e) => { e.stopPropagation(); sfx.u
 for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('btnFire').addEventListener(ev, () => { G.firing = false; });
 tap('btnHide', () => enterMatchQueue('hide'));
 tap('btnSeek', () => enterMatchQueue('seek'));
-tap('btnAgain', () => { if (analytics) analytics.track('play_again', { mode: G.mode || 'hide', map: activeMapId }); enterMatchQueue(G.mode === 'seek' ? 'seek' : 'hide'); });
-if ($('btnRematch')) tap('btnRematch', () => { if (analytics) analytics.track('rematch_click', { mode: G.mode || 'hide', map: activeMapId }); rematchLobby(); });
+tap('btnAgain', () => {
+  if (analytics) {
+    analytics.track('play_again', { mode: G.mode || 'hide', map: activeMapId });
+    analytics.track('rematch_tap', { variant: rulesVariant(), kind: 'again' });
+  }
+  enterMatchQueue(G.mode === 'seek' ? 'seek' : 'hide');
+});
+if ($('btnRematch')) tap('btnRematch', () => {
+  if (analytics) {
+    analytics.track('rematch_click', { mode: G.mode || 'hide', map: activeMapId });
+    analytics.track('rematch_tap', { variant: rulesVariant(), kind: 'lobby' });
+  }
+  rematchLobby();
+});
 tap('btnSwitch', () => { if (analytics) analytics.track('switch_side', { nextMode: G.mode === 'hide' ? 'seek' : 'hide' }); enterMatchQueue(G.mode === 'hide' ? 'seek' : 'hide'); });
 if ($('btnNextMap')) tap('btnNextMap', () => {
   const mode = G.mode || 'hide';

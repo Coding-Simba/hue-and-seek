@@ -27,8 +27,11 @@ export const PHOTON_CONFIG = {
   // Matchmaking version bucket (bump when changing network packet layout)
   appVersion: 'hueseek-5v5-v3',
 
-  // Max matchmaking queue wait before backfilling remaining open slots (seconds)
+  // Max matchmaking queue wait while another human is already in the room (seconds)
   queueMaxSeconds: 8,
+
+  // With no other human in the room after this long, lock right away and fill the match with labelled AI (seconds)
+  soloQueueSeconds: 3,
 
   // Duration of the animated 5v5 VS Clash intro screen before round start (seconds)
   vsIntroSeconds: 2.5,

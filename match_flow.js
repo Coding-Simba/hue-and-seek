@@ -34,6 +34,8 @@ const BIG_PROP_IDS = new Set([
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
+const AI_TAG_HTML = '<span class="ai-tag" title="Computer-controlled player">AI</span>';
+
 function escHtml(raw) {
   return String(raw ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;',
@@ -64,7 +66,7 @@ export function swapRosterSides(roster) {
     team: 'hiders',
     slotIdx: idx,
     isBot: !!slot.isBot,
-    ping: slot.ping || 26,
+    ping: slot.isBot ? 0 : (slot.ping || 0),
     hat: slot.hat || 'none',
     spiritMap: slot.spiritMap || prevHiders[idx]?.spiritMap || mapId,
     skin: slot.skin || prevHiders[idx]?.skin || FALLBACK_HIDER_SKINS[idx % FALLBACK_HIDER_SKINS.length],
@@ -79,7 +81,7 @@ export function swapRosterSides(roster) {
     team: 'seekers',
     slotIdx: idx,
     isBot: !!slot.isBot,
-    ping: slot.ping || 25,
+    ping: slot.isBot ? 0 : (slot.ping || 0),
     hat: slot.hat || 'none',
     spiritMap: slot.spiritMap || mapId,
     skin: slot.skin || FALLBACK_HIDER_SKINS[idx % FALLBACK_HIDER_SKINS.length],
@@ -241,6 +243,15 @@ export function createMatchFlowManager(env = {}) {
 
   // Cumulative stats across BOTH rounds for all 10 players
   const statsByActorId = new Map();
+
+  // Is this actor computer-controlled? (AI fill-ins, and humans who left and were taken over by AI.)
+  function isAiActor(actorId) {
+    for (const r of [activeRoster, pendingSwappedRoster]) {
+      const slot = r && [...(r.hiders || []), ...(r.seekers || [])].find((p) => p && p.actorId === actorId);
+      if (slot) return !!slot.isBot;
+    }
+    return false;
+  }
 
   function makeBlankStat(actorId, name, isYou = false) {
     return {
@@ -1191,37 +1202,43 @@ export function createMatchFlowManager(env = {}) {
     };
   }
 
+  // Plain-text name for halftime lines: "(You)" for the player, a robot emoji for AI.
+  function standoutName(st) {
+    if (st.isYou) return `${st.name} (You)`;
+    return isAiActor(st.actorId) ? `${st.name} 🤖` : st.name;
+  }
+
   function buildStandoutLine() {
     const entries = [...statsByActorId.values()];
     if (!entries.length) return '🌟 Round 1 complete — time to swap roles!';
 
     const bestClose = [...entries].sort((a, b) => b.closeSeekSec - a.closeSeekSec)[0];
     if (bestClose && bestClose.closeSeekSec >= 3) {
-      const who = bestClose.isYou ? `${bestClose.name} (You)` : bestClose.name;
+      const who = standoutName(bestClose);
       return `🫣 Round 1 Standout: ${who} hid within 3.5m of Seekers for ${Math.round(bestClose.closeSeekSec)}s!`;
     }
 
     const bestElim = [...entries].sort((a, b) => b.eliminations - a.eliminations)[0];
     if (bestElim && bestElim.eliminations >= 2) {
-      const who = bestElim.isYou ? `${bestElim.name} (You)` : bestElim.name;
+      const who = standoutName(bestElim);
       return `💦 Round 1 Standout: ${who} tracked down & soaked ${bestElim.eliminations} Spirits!`;
     }
 
     const bestEsc = [...entries].sort((a, b) => (b.chasesEscaped + b.smokeEscapes) - (a.chasesEscaped + a.smokeEscapes))[0];
     if (bestEsc && (bestEsc.chasesEscaped + bestEsc.smokeEscapes) >= 1) {
       const n = bestEsc.chasesEscaped + bestEsc.smokeEscapes;
-      const who = bestEsc.isYou ? `${bestEsc.name} (You)` : bestEsc.name;
+      const who = standoutName(bestEsc);
       return `🩰 Round 1 Standout: ${who} escaped ${n} hot ${n === 1 ? 'chase' : 'chases'}!`;
     }
 
     if (bestElim && bestElim.eliminations >= 1) {
-      const who = bestElim.isYou ? `${bestElim.name} (You)` : bestElim.name;
+      const who = standoutName(bestElim);
       return `🎯 Round 1 Standout: ${who} scored a clean Spirit soak!`;
     }
 
     const bestSurv = [...entries].sort((a, b) => b.survivedSec - a.survivedSec)[0];
     if (bestSurv && bestSurv.survivedSec >= 5) {
-      const who = bestSurv.isYou ? `${bestSurv.name} (You)` : bestSurv.name;
+      const who = standoutName(bestSurv);
       return `🌿 Round 1 Standout: ${who} stayed hidden for ${Math.round(bestSurv.survivedSec)}s!`;
     }
 
@@ -1275,6 +1292,7 @@ export function createMatchFlowManager(env = {}) {
         `<span class="hf-p-tag${isYou ? ' is-you' : ''}">` +
           `<span>${escHtml(slot.name)}</span>` +
           (isYou ? `<b class="hf-p-you">YOU</b>` : '') +
+          (slot.isBot ? AI_TAG_HTML : '') +
         `</span>`
       );
     }).join('');
@@ -1499,6 +1517,7 @@ export function createMatchFlowManager(env = {}) {
         title: bestPick.spec.title,
         playerName: bestPick.st.name,
         isYou: !!bestPick.st.isYou,
+        isAi: isAiActor(bestPick.st.actorId),
         desc: bestPick.res.desc,
       });
     }
@@ -1526,6 +1545,7 @@ export function createMatchFlowManager(env = {}) {
         title: bestPick.spec.title,
         playerName: bestPick.st.name,
         isYou: !!bestPick.st.isYou,
+        isAi: isAiActor(bestPick.st.actorId),
         desc: bestPick.res.desc,
       });
     }
@@ -1558,6 +1578,7 @@ export function createMatchFlowManager(env = {}) {
           title: 'Master Splasher',
           playerName: p.name,
           isYou: !!p.isYou,
+          isAi: isAiActor(p.actorId),
           desc,
         });
       }
@@ -1577,6 +1598,7 @@ export function createMatchFlowManager(env = {}) {
           title: 'Unseen Survivor',
           playerName: p.name,
           isYou: !!p.isYou,
+          isAi: isAiActor(p.actorId),
           desc,
         });
       }
@@ -1596,6 +1618,7 @@ export function createMatchFlowManager(env = {}) {
           title: 'Hidden in Plain Sight',
           playerName: p.name,
           isYou: !!p.isYou,
+          isAi: isAiActor(p.actorId),
           desc,
         });
       }
@@ -1610,6 +1633,7 @@ export function createMatchFlowManager(env = {}) {
           title: 'Bold Big-Prop',
           playerName: p.name,
           isYou: !!p.isYou,
+          isAi: isAiActor(p.actorId),
           desc: p.bigPropSec >= 1
             ? `Survived ${Math.round(p.bigPropSec)}s disguised as oversized props`
             : `Held fearless positioning under Seeker pressure`,
@@ -1752,6 +1776,7 @@ export function createMatchFlowManager(env = {}) {
             `<div class="mvp-player">` +
               `<span>${escHtml(c.playerName)}</span>` +
               (c.isYou ? `<b class="mvp-you-tag">YOU</b>` : '') +
+              (c.isAi ? AI_TAG_HTML : '') +
             `</div>` +
             `<p class="mvp-desc">${escHtml(c.desc)}</p>` +
           `</div>` +

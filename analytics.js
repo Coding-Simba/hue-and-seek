@@ -271,13 +271,20 @@ export function createAnalytics(env = {}) {
     track('screen', { name, ...props });
   }
 
-  function matchStart({ mode, map, online = false, humans = 1 } = {}) {
+  /**
+   * transport: 'photon' | 'relay' | 'local' | 'offline'; queueSec: matchmaking wait (0 when there was no queue);
+   * variant: rules variant ('classic' | 'quick').
+   */
+  function matchStart({ mode, map, online = false, humans = 1, transport = '', queueSec = 0, variant = '' } = {}) {
     ctx.matchT0 = now(); ctx.roundT0 = ctx.matchT0;
     ctx.mode = mode || ''; ctx.map = map || ''; ctx.online = !!online; ctx.inMatch = true;
     meta.matches = (meta.matches || 0) + 1;
     session.matches += 1;
     session.lastScreen = 'match';
-    track('match_start', { mode: ctx.mode, map: ctx.map, online: ctx.online, humans, matchNo: meta.matches, sessMatchNo: session.matches });
+    track('match_start', {
+      mode: ctx.mode, map: ctx.map, online: ctx.online, humans, transport, queueSec, variant,
+      matchNo: meta.matches, sessMatchNo: session.matches,
+    });
     flush();
   }
 
@@ -287,9 +294,13 @@ export function createAnalytics(env = {}) {
     track('round_start', { round, mode: ctx.mode, map: ctx.map });
   }
 
-  function roundEnd({ round = 1, win = false, mode } = {}) {
+  /** soaked / ghostSec / spottedReason describe the local hider's round (false / 0 / '' when seeking). */
+  function roundEnd({ round = 1, win = false, mode, variant = '', ghostSec = 0, soaked = false, spottedReason = '' } = {}) {
     session.rounds += 1;
-    track('round_end', { round, win: !!win, mode: mode || ctx.mode, map: ctx.map, durSec: elapsed(ctx.roundT0) });
+    track('round_end', {
+      round, win: !!win, mode: mode || ctx.mode, map: ctx.map, durSec: elapsed(ctx.roundT0),
+      variant, ghostSec, soaked: !!soaked, spottedReason: spottedReason || '',
+    });
   }
 
   function matchEnd({ win = false, draw = false, yourScore = 0, rivalScore = 0 } = {}) {

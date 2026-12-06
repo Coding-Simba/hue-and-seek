@@ -1247,7 +1247,7 @@ export function createMobileLobbyManager(env = {}) {
             <i class="mob-party-live-dot" aria-hidden="true"></i>
             <span id="mobPartyBtnTxt">🎉 Party</span>
           </button>
-          <span id="mobOfflinePill" class="hidden" role="status" style="background:linear-gradient(180deg,#fff3d6,#ffdca0);color:#6b3305;border:1.5px solid #d9822b;border-radius:999px;padding:5px 10px;font-weight:900;font-size:11.5px;white-space:nowrap;box-shadow:0 2px 8px rgba(107,51,5,.18);">📡 Offline Mode · AI</span>
+          <span id="mobOfflinePill" class="hidden" role="status" style="background:linear-gradient(180deg,#fff3d6,#ffdca0);color:#6b3305;border:1.5px solid #d9822b;border-radius:999px;padding:5px 10px;font-weight:900;font-size:11.5px;white-space:nowrap;box-shadow:0 2px 8px rgba(107,51,5,.18);">📡 Offline · AI</span>
           <button type="button" id="mobDailyGiftBtn" class="hidden" aria-label="Claim Daily Welcome Gift" style="background:linear-gradient(180deg,#ffd866,#f29524);color:#3c2208;border:0;border-radius:999px;padding:6px 11px;font-weight:900;font-size:12px;cursor:pointer;box-shadow:0 3px 10px rgba(242,149,36,.45);white-space:nowrap;">🎁 Day 1 Gift</button>
           <button type="button" id="mobChestBtn" class="hidden" aria-label="Spirit Chest Progress" style="background:rgba(255,248,234,.92);color:#3c2208;border:1.5px solid rgba(255,184,66,.85);border-radius:999px;padding:5px 10px;font-weight:900;font-size:12px;cursor:pointer;white-space:nowrap;">🎁 0/3</button>
           <button type="button" id="mobTrialBtn" class="hidden" aria-label="Claim Free Daily Blaster Trial" style="background:linear-gradient(180deg,#ff9457,#d94e1f);color:#fff8ea;border:0;border-radius:999px;padding:6px 10px;font-weight:900;font-size:12px;cursor:pointer;white-space:nowrap;">🔥 Free Trial</button>
@@ -2058,10 +2058,14 @@ export function createMobileLobbyManager(env = {}) {
     }
   }
 
-  function setOfflineState(isOff) {
+  // reason: 'offline' (no network on the device) or 'unreachable' (online, but the game servers did not answer).
+  function setOfflineState(isOff, reason = 'offline') {
     const off = Boolean(isOff);
     const pill = document.getElementById('mobOfflinePill');
-    if (pill) pill.classList.toggle('hidden', !off);
+    if (pill) {
+      pill.classList.toggle('hidden', !off);
+      if (off) pill.textContent = reason === 'unreachable' ? '⚠️ Servers unreachable · AI' : '📡 Offline · AI';
+    }
     const dot = document.querySelector('#mobProfileBtn .mob-prof-online');
     if (dot) dot.style.background = off ? '#e0822b' : '';
   }

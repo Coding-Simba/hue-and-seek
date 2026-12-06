@@ -15,6 +15,16 @@
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Feed label for a character: escaped name (names come from other players) plus an "AI" chip for bots.
+function feedActorHtml(ch, fallback) {
+  const act = ch?.userData?.actor;
+  return `<b>${escHtml(act?.name || fallback)}</b>${act?.isBot ? ' <span class="ai-tag">AI</span>' : ''}`;
+}
+
 const CERAMIC_IDS = new Set([
   'flower_pot', 'milk_can', 'watering_can', 'bh_sake_cask', 'bh_tea_table',
   'sr_levitation_urn', 'sp_olive_amphora', 'sp_lemon_planter', 'cw_steam_samovar',
@@ -180,7 +190,7 @@ export function createGenreKingManager(env = {}) {
   const wantedByChar = new WeakMap();
   let lastLocalWantedStars = 0;
   let lastHeatCoolAt = -1e9;
-  const squadPings = []; // { mesh, ring, team, kind, pos, t, dur, senderName }
+  const squadPings = []; // { mesh, ring, team, kind, pos, t, dur, senderHtml }
   let lastPingAt = -1e9;
   let overdriveStarGranted = false;
 
@@ -439,7 +449,7 @@ export function createGenreKingManager(env = {}) {
 
     const rName = rescuer?.userData?.actor?.name || 'Ally';
     const vName = u.actor?.name || 'Spirit';
-    env.pushFeed?.('🫧', `<b>${rName}</b> popped <b>${vName}</b>'s Bubble Cage! HERO RESCUE!`, 'ally');
+    env.pushFeed?.('🫧', `${feedActorHtml(rescuer, 'Ally')} popped ${feedActorHtml(ch, 'Spirit')}'s Bubble Cage! HERO RESCUE!`, 'ally');
 
     if (rescuer === G?.player) {
       G._heroRescues = (G._heroRescues || 0) + 1;
@@ -556,7 +566,7 @@ export function createGenreKingManager(env = {}) {
         env.progression?.recordPersonaStat?.('boops', hitSeekers.length);
         env.addCamTrauma?.(0.35);
         env.hint?.(`💫 BONK! Dizzy-stunned ${hitSeekers.length} Seeker${hitSeekers.length === 1 ? '' : 's'}!`, 1800);
-        env.pushFeed?.('💫', `<b>${ch.userData?.actor?.name || 'You'}</b> boop-stunned a Seeker!`, 'ally');
+        env.pushFeed?.('💫', `${feedActorHtml(ch, 'You')} boop-stunned a Seeker!`, 'ally');
       }
       if (env.MP && env.MP.isLiveSession()) {
         env.MP.broadcastGadget({
@@ -946,7 +956,7 @@ export function createGenreKingManager(env = {}) {
         const mul = WANTED_MULTIPLIERS[next] || 1;
         env.hint?.(`⭐ WANTED ${next}★ (${reason}) · ${mul}× Coin Multiplier!`, 2100);
         if (next >= 3) {
-          env.pushFeed?.('⭐', `<b>${ch.userData?.actor?.name || 'You'}</b> hit <b>${next}★ MOST WANTED!</b>`, 'warn');
+          env.pushFeed?.('⭐', `${feedActorHtml(ch, 'You')} hit <b>${next}★ MOST WANTED!</b>`, 'warn');
         }
       }
     }
@@ -976,7 +986,7 @@ export function createGenreKingManager(env = {}) {
     if (killer === G?.player) {
       env.progression?.recordPersonaStat?.('bounties', 1);
       env.progression?.awardTokens?.('wanted_bounty', bounty, `💰 ${stars}★ MOST WANTED BOUNTY! +${bounty} 🪙`, 45);
-      env.pushFeed?.('💰', `<b>${killer.userData?.actor?.name || 'You'}</b> claimed a <b>${stars}★ Bounty (+${bounty} 🪙)!</b>`, 'soak');
+      env.pushFeed?.('💰', `${feedActorHtml(killer, 'You')} claimed a <b>${stars}★ Bounty (+${bounty} 🪙)!</b>`, 'soak');
     }
     return bounty;
   }
@@ -1017,7 +1027,7 @@ export function createGenreKingManager(env = {}) {
       baseY: gy,
       t: 0,
       dur: 7.5,
-      senderName: sender.userData?.actor?.name || 'Ally',
+      senderHtml: feedActorHtml(sender, 'Ally'),
     };
     squadPings.push(ping);
     if (squadPings.length > 6) {
@@ -1030,7 +1040,7 @@ export function createGenreKingManager(env = {}) {
     if (team === myTeam) {
       env.audio?.squadPing?.(resolvedKind);
       const label = resolvedKind === 'check' ? '🎯 Check Here!' : (resolvedKind === 'rescue' ? '🫧 Rescue Me!' : '⚠️ Seeker Spotted!');
-      env.pushFeed?.('📍', `<b>${ping.senderName}</b> pinged: <b>${label}</b>`, 'ally');
+      env.pushFeed?.('📍', `${ping.senderHtml} pinged: <b>${label}</b>`, 'ally');
       if (sender === G?.player) {
         env.hint?.(`📍 Squad Ping sent: ${label} (Allies responding!)`, 1700);
       }

@@ -26,6 +26,10 @@ import { HUE_RULES, paintSuspicionBoost } from './hue_layer.js?v=4';
 
 export const TEAM_SIZE = 5;
 
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 const PLAYER_HANDLES = [
   // Authentic lowercase & cozy handles
   'kuro_tea', 'velvetmoss', 'sootlatte', 'cloudyjun', 'mika_jp', 'sleepytanuki',
@@ -250,13 +254,16 @@ export function randomPlayerHandle() {
   return pickBotHandles(1)[0] || `Spirit_${10 + ((Math.random() * 89) | 0)}`;
 }
 
-export function makeNameplateSprite(THREE, name, team) {
+// Bot nameplates carry an "AI" chip so computer-controlled teammates never pass for humans.
+export function makeNameplateSprite(THREE, name, team, { isBot = false } = {}) {
   const cv = document.createElement('canvas');
   cv.width = 256;
   cv.height = 64;
   const g = cv.getContext('2d');
   g.font = '800 26px Nunito, Fredoka, sans-serif';
-  const tw = Math.min(220, Math.ceil(g.measureText(name).width) + 38);
+  const chipW = isBot ? 40 : 0;
+  const nameW = Math.min(220 - chipW, Math.ceil(g.measureText(name).width));
+  const tw = nameW + 38 + chipW;
   const x0 = (256 - tw) * 0.5, y0 = 12, h = 40, r = 20;
 
   g.fillStyle = team === 'seekers' ? 'rgba(235, 248, 255, 0.90)' : 'rgba(244, 252, 236, 0.90)';
@@ -275,7 +282,19 @@ export function makeNameplateSprite(THREE, name, team) {
   g.fillStyle = '#2c3a29';
   g.textAlign = 'left';
   g.textBaseline = 'middle';
-  g.fillText(name, x0 + 28, y0 + h * 0.5 + 1);
+  g.fillText(name, x0 + 28, y0 + h * 0.5 + 1, nameW);
+
+  if (isBot) {
+    const cx = x0 + 28 + nameW + 6;
+    g.fillStyle = '#5a6472';
+    g.beginPath();
+    g.roundRect(cx, y0 + 9, 32, 22, 8);
+    g.fill();
+    g.fillStyle = '#ffffff';
+    g.font = '900 15px Nunito, Fredoka, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('AI', cx + 16, y0 + h * 0.5 + 1);
+  }
 
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -2683,7 +2702,7 @@ export function createAIManager(env) {
       const pLabel = hider.userData.specialLabel ||
         (hider.userData.propId && KIT.props[hider.userData.propId] ? KIT.props[hider.userData.propId].label : 'Spirit');
       if (env.G.mode === 'seek') {
-        env.pushFeed('👀', `<b>${spotter.userData.actor?.name || 'Ally'}</b> spotted a disguised <b>${pLabel}</b>!`, 'info');
+        env.pushFeed('👀', `<b>${escHtml(spotter.userData.actor?.name || 'Ally')}</b> <span class="ai-tag">AI</span> spotted a disguised <b>${escHtml(pLabel)}</b>!`, 'info');
       } else if (hider === env.G.player) {
         env.hint(`👀 ${spotter.userData.actor?.name || 'Seeker'} spotted you (${pLabel}) — break line of sight!`, 2000);
       }

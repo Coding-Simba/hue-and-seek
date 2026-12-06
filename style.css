@@ -277,7 +277,8 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 
 .q-slot-right { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
 .q-ready-dot { width: 7px; height: 7px; border-radius: 50%; background: #5ec24c; box-shadow: 0 0 0 2px rgba(94, 194, 76, .24); }
-.q-join-badge { font-size: 10px; font-weight: 900; color: #b57410; background: #fff0cb; padding: 1px 6px; border-radius: 6px; letter-spacing: .03em; }
+/* "AI" chip on every computer-controlled player (queue, VS, feed, halftime, results) — bots never pass for humans */
+.ai-tag { display: inline-block; padding: 1px 5px; border-radius: 5px; background: #5a6472; color: #fff; font: 900 9.5px var(--fb); letter-spacing: .06em; line-height: 1.4; vertical-align: middle; flex-shrink: 0; }
 .q-ping { font-size: 10.5px; font-weight: 900; color: #6c7c60; font-variant-numeric: tabular-nums; min-width: 31px; text-align: right; }
 .q-you { padding: 1.5px 5.5px; border-radius: 6px; background: #ffb845; color: #4f3104; font: 900 9.5px var(--fb); letter-spacing: .04em; flex-shrink: 0; }
 
