@@ -4388,6 +4388,8 @@ export function createProgressionManager(env = {}) {
     },
     recordSeriesOutcome,
     renderResultSummary,
+    // XP and tokens earned in the match so far (the Quick results line).
+    getMatchSessionGains: () => ({ xp: matchSessionXp, tokens: matchSessionTokens }),
     getProfile: () => state,
     getLevel: () => state.level,
     getWinStreak: () => state.winStreak || 0,

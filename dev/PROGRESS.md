@@ -1,4 +1,4 @@
-# Implementation progress (paused 2026-12-06)
+# Implementation progress (updated 2026-12-10)
 
 Branch: `ccr-b9f21864-ulploy`. Plan and acceptance criteria: [SPEC.md](SPEC.md). Tests: [test/](test/).
 This `dev/` folder is development material (spec, test harness, progress notes); delete it before merging to `main` or deploying if
@@ -10,7 +10,8 @@ you don't want it on the live site.
 |---|---|---|
 | CS1 Honest, never-stuck matchmaking + telemetry | `755ceab` | Done, all 9 items |
 | CS2 Fairness & bug fixes (all modes) | `166777f` | Done, all 9 items |
-| Review fixes for CS1+CS2 (two reviewers) | commit after `5edabe5` | Done (see below) |
+| Review fixes for CS1+CS2 (two reviewers) | `e4ee3a4` | Done (see below) |
+| CS3a Quick mode infrastructure, flow and matchmaking | commit after `e4ee3a4` | Done (see "Quick mode (CS3a)") |
 
 Verified results (headless Chromium, phone viewport, offline/AI matches):
 - **Soft-lock fixed:** servers unreachable while online now spawns the player for both roles (was a frozen round). Roster watchdog added.
@@ -36,9 +37,32 @@ Verified results (headless Chromium, phone viewport, offline/AI matches):
   every human victim incl. bombs; phantom coin-multiplier / "courage" text removed; admin gamertag, `?admin=1`, `?unlock=1` only work with
   `localStorage.hs_dev_tools = '1'` (reload after setting); level perks off in live multi-human matches.
 
+## Quick mode (CS3a)
+
+- `quick_mode.js` holds the shared rules (`QUICK_RULES`), the lobby preference (`?quick=1` / `?quick=0` override and persist to
+  `localStorage.hs_quick_v1`; default off) and the active-match rules (`setActiveRules` / `isQuickMatch`). Every module imports it as
+  `./quick_mode.js?v=1` — keep one URL everywhere, or modules get separate copies of its state.
+- Lobby: `#mobQuickToggle` (above the Play buttons) and `#btnQuickToggle` (desktop, above the Play crests); with Quick on the Play
+  sub-captions read "Quick 30-second round" (the tutorial's `syncLobbyBadges` owns the mobile captions, "Solo Dojo First" wins).
+- Matchmaking: rosters carry `rules`; the composer's rules win on every client (`onMatchLocked` / `startHide` / `startSeek` call
+  `setActiveRules(roster.rules)`). Photon rooms list a `rules` property and Quick rooms are named `hs_<shard>_qk_<n>`; relay lobby
+  topics are `hueseek/v5/<shard>/lobby/<rules>/<map>`; the BroadcastChannel is `hueseek_photon_shared_v2` and DISCOVER/OFFER only pair
+  equal rules. `appVersion` is `hueseek-5v5-v4`. Quick always plays Meadowbrook.
+- Timers: prep 8 s with a human hider (4 s when only seekers are human), hunt 30 s (`rosterTimings`). Solo early start: disguised and
+  still for 3 s and ≥ 5 s into prep → seekers land; the HUD timer and the "Seekers land in 3…" banner (`#quickCountdown`) show the
+  landing time, moving pushes it back. Live rooms keep the fixed prep. The bots' sky drop glides to land on the early start.
+- One round per match: no halftime, cinematic or auto replay; results ~0.4 s after the whistle in a compact layout
+  (`#result.quick-results`: outcome, reason line, XP line, `#btnQuickRematch`, Menu, collapsed `#btnQuickDetails`).
+- Rematch: solo → same roster/bots/map with sides swapped, no queue/VS (`MP.adoptSoloRoster`), controllable ~0.1 s after the tap;
+  a match with other humans → Rematch Lobby on the other side, Quick rules kept.
+- P-4: Play again / Switch side / Next world after a match pass `skipTutorialCheck` (and the finished match's rules).
+- Analytics `variant` = rules of the current match (lobby/queue: the preference); `quick_toggle {on}` when the toggle changes.
+- Tests: `node dev/test/quickcheck.js` (early start + countdown + drop landing; Quick and Classic queues never meet).
+
 ## Not yet done
 
-1. **CS3a / CS3b — Quick Round mode (`?quick=1`)**: script ready in [workflows/next-quick-mode.js](workflows/next-quick-mode.js).
+1. **CS3b — Quick rules** (3/5 soak win rule, systems off, fairness preset, plaza arena, tuning): see
+   [workflows/next-quick-mode.js](workflows/next-quick-mode.js).
 2. **CS4** core HUD & feel, **CS5** round-end moments/haptics/results, **CS6** boot/perf wins, sw.js precache + CACHE_NAME bump, README alignment.
 3. Final adversarial review, full runtime verification, push.
 
@@ -46,7 +70,12 @@ Verified results (headless Chromium, phone viewport, offline/AI matches):
 - Two players who press Play more than a few seconds apart still land in separate AI matches (join-in-progress is still open).
 - The 5 s "no room joined" cap is shorter than Photon's 7.2 s connect timeout, so the relay fallback is rarely reached for a solo
   queue; it still runs for party queues (8 s). The real Photon join latency on phones was not measured (no live servers in tests).
-- `rulesVariant()` in main.js is hard-wired to 'classic' until CS3a adds Quick.
+- Quick results decide Victory/Defeat with the Classic round outcome for now (hiders win if any survive the whistle; seekers must
+  soak all 5) — CS3b brings the 3-of-5 rule and the spec's reason lines. Quick still runs every Classic system (Fever, Frenzy, world
+  events, paint drain, giggles, perks…) until CS3b.
+- A Quick match awards the full match XP/tokens/trophies of a 2-round Classic match (`recordSeriesOutcome`), and its toast says
+  "Series Victory" — far more reward per minute than Classic; decide on scaling (CS4 banks the toasts).
+- The lobby world card still says "Quick Play" (random map) when the ⚡ Quick toggle is on, but Quick always plays Meadowbrook.
 - `hint()` is still last-writer-wins: the "You left the live match…" hint can be overwritten quickly (CS4 adds priorities).
 - Phones show only the OLDEST feed item (`mobile_ui.css` hides `#feed > :nth-child(n+2)`), so the newest line can stay hidden — candidate for CS4.
 - Low stick deflection (≈14 px) gives a slow creep (0.3 m/s) that bots ignore below 0.45 m/s, and footstep cadence does not scale with
@@ -54,8 +83,9 @@ Verified results (headless Chromium, phone viewport, offline/AI matches):
 - Perks switch back on if a live match turns solo mid-match (leaver/background exit).
 - twoclient.js now spaces the two Play taps and reports ok:false when the clients did not meet in one live match or the background
   acceptance fails (it used to pass on split matches). Backgrounding during a 2-human QUEUE is still not handled (outside the spec).
-- Cache versions now: main.js v149, style.css v37, multiplayer v21, photon_config v8, ai_brains v18, match_flow v10, analytics v3,
-  hue_layer v5, hider_tricks v11, mobile_lobby v13, genre_king v4, progression v13, haptics v2, mobile_controls v12. sw.js untouched (CS6).
+- Cache versions now: main.js v150, style.css v38, match_flow.css v4, mobile_lobby.css v13, multiplayer v22, photon_config v9,
+  ai_brains v18, match_flow v11, analytics v3, hue_layer v5, hider_tricks v11, mobile_lobby v14, genre_king v4, progression v14,
+  haptics v2, mobile_controls v12, seeker_skydrop v10, tutorial v4, quick_mode v1 (new). sw.js untouched (CS6 adds quick_mode.js).
 
 ## How to resume
 ```bash
@@ -68,6 +98,9 @@ node dev/test/smoke.js --mode classic --role seek --net blocked
 node dev/test/aim.js                       # touch aim-assist regression
 node dev/test/feedcheck.js                 # feed duplicates / AI chips
 node dev/test/logiccheck.js                # stick deadzone, damage scaling, haptics, perks
+node dev/test/smoke.js --mode quick --role hide --net offline --fast   # also --role seek
+node dev/test/twoclient.js --mode quick --bgsec 8
+node dev/test/quickcheck.js                # quick early start, countdown, rules-separated queues
 ```
 Tests need Playwright with Chromium (`require('playwright')`); rendering is disabled during play (software WebGL is too slow), so they
 measure logic/flow, not frame rate.

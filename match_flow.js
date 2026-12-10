@@ -9,6 +9,7 @@
  * ========================================================================== */
 
 import { HUE_RULES, hueRoundPoints } from './hue_layer.js?v=5';
+import { isQuickMatch, normalizeRules, rosterTimings } from './quick_mode.js?v=1';
 
 const HALFTIME_DURATION_SEC = 5.0;
 function resolveHalftimeDurationSec() {
@@ -90,20 +91,20 @@ export function swapRosterSides(roster) {
 
   const hasHumanHiders = nextHiders.some((p) => !p.isBot);
   const hasHumanSeekers = nextSeekers.some((p) => !p.isBot);
-  const bothHumanSides = hasHumanHiders && hasHumanSeekers;
   const humanCount = [...nextHiders, ...nextSeekers].filter((p) => !p.isBot).length;
+  const rules = normalizeRules(roster.rules);
 
   return {
     roomId: roster.roomId || 'local',
     mapId,
+    rules,
     humanCount: roster.humanCount ?? humanCount,
     isLiveRoom: !!roster.isLiveRoom,
     masterActorId: roster.masterActorId || roster.localActorId || 'local',
     localActorId: roster.localActorId || 'local',
     hasHumanHiders,
     hasHumanSeekers,
-    prepSeconds: hasHumanHiders ? 30 : 10,
-    huntSeconds: 110,
+    ...rosterTimings(rules, hasHumanHiders),
     roundNumber: 2,
     hiders: nextHiders,
     seekers: nextSeekers,
@@ -420,17 +421,18 @@ export function createMatchFlowManager(env = {}) {
 
     const hasHumanHiders = hiders.some((p) => !p.isBot);
     const hasHumanSeekers = seekers.some((p) => !p.isBot);
+    const rules = isQuickMatch() ? 'quick' : 'classic';
     return {
       roomId: 'local',
       mapId,
+      rules,
       humanCount: 1,
       isLiveRoom: false,
       masterActorId: playerActId,
       localActorId: playerActId,
       hasHumanHiders,
       hasHumanSeekers,
-      prepSeconds: hasHumanHiders ? 30 : 10,
-      huntSeconds: 110,
+      ...rosterTimings(rules, hasHumanHiders),
       hiders,
       seekers,
     };
@@ -803,7 +805,10 @@ export function createMatchFlowManager(env = {}) {
     if (!hasDOM) return;
     const badge = $('roundSeriesBadge');
     if (!badge) return;
-    if (roundNumber <= 1) {
+    if (isQuickMatch()) {
+      badge.textContent = '⚡ QUICK';
+      badge.className = 'round-series-badge round-1 quick';
+    } else if (roundNumber <= 1) {
       badge.textContent = 'RD 1/2';
       badge.className = 'round-series-badge round-1';
     } else {
@@ -1763,6 +1768,20 @@ export function createMatchFlowManager(env = {}) {
         `</div>`;
     }
 
+    renderMvpCards(mvpCards);
+    renderYourGameCard();
+
+    resultShareActive = true;
+    mountResultHighlightShareBox();
+
+    const resScreen = $('result');
+    if (resScreen) {
+      setQuickResultLayout(resScreen, false);
+      resScreen.classList.add('on');
+    }
+  }
+
+  function renderMvpCards(mvpCards) {
     const mvpWrap = $('mvpSectionWrap');
     const mvpRow = $('mvpAwardsRow');
     if (mvpWrap && mvpRow) {
@@ -1783,14 +1802,60 @@ export function createMatchFlowManager(env = {}) {
         `</div>`
       )).join('');
     }
+  }
 
+  // Quick results: one compact column (outcome, reason, XP, a big REMATCH, Menu); the scoreboard-style extras stay
+  // reachable under a collapsed "Details" toggle. Classic keeps its full series layout.
+  function setQuickResultLayout(resScreen, on) {
+    resScreen.classList.toggle('quick-results', on);
+    resScreen.classList.remove('details-open');
+    for (const id of ['rQuickXp', 'btnQuickRematch', 'btnQuickDetails']) {
+      const el = $(id);
+      if (el) el.classList.toggle('hidden', !on);
+    }
+    const det = $('btnQuickDetails');
+    if (det) {
+      det.setAttribute('aria-expanded', 'false');
+      det.textContent = 'Details ▾';
+    }
+  }
+
+  function renderQuickResult(payload, won, mvpCards) {
+    if (!hasDOM) return;
+    mountUI();
+
+    const hf = $('halftimeScreen');
+    if (hf) hf.classList.remove('on');
+    const specBar = $('specBar');
+    if (specBar) specBar.classList.add('hidden');
+    if (document.pointerLockElement && document.exitPointerLock) {
+      document.exitPointerLock();
+    }
+
+    const rEmoji = $('rEmoji');
+    const rTitle = $('rTitle');
+    const rSub = $('rSub');
+    if (rEmoji) rEmoji.textContent = payload.emoji || (won ? '🏆' : '💦');
+    if (rTitle) rTitle.textContent = won ? '🏆 Victory!' : '💦 Defeat';
+    // One reason line: the round's own summary (who was soaked / who stayed hidden).
+    if (rSub) rSub.textContent = String(payload.sub || payload.title || '');
+    const xpEl = $('rQuickXp');
+    if (xpEl) xpEl.textContent = env.getQuickXpLine?.() || '';
+
+    // A single round has no series score, so the points scoreboard would only contradict the outcome.
+    const sbBox = $('seriesScoreboardBox');
+    if (sbBox) sbBox.classList.add('hidden');
+    renderMvpCards(mvpCards);
     renderYourGameCard();
 
     resultShareActive = true;
     mountResultHighlightShareBox();
 
     const resScreen = $('result');
-    if (resScreen) resScreen.classList.add('on');
+    if (resScreen) {
+      setQuickResultLayout(resScreen, true);
+      resScreen.classList.add('on');
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -1820,7 +1885,8 @@ export function createMatchFlowManager(env = {}) {
       ...pts,
     });
 
-    if (roundNumber === 1) {
+    // Quick matches are one round: no halftime, straight to the results.
+    if (roundNumber === 1 && !isQuickMatch()) {
       pendingSwappedRoster = swapRosterSides(activeRoster || synthesizeRosterFromG());
       halftimeActive = true;
       halftimeStartedMs = getNow();
@@ -1860,6 +1926,8 @@ export function createMatchFlowManager(env = {}) {
     seriesOver = true;
     halftimeActive = false;
     updateHudBadge();
+
+    if (isQuickMatch()) return finishQuickMatch(payload);
 
     const seriesWon = yourSquadScore > rivalSquadScore;
     const seriesDraw = yourSquadScore === rivalSquadScore;
@@ -1902,6 +1970,29 @@ export function createMatchFlowManager(env = {}) {
     return { isHalftime: false, seriesOver: true };
   }
 
+  // The one round of a Quick match decides it: the round's winner wins the match.
+  function finishQuickMatch(payload) {
+    const won = Boolean(payload.win);
+    const mvpCards = computeMvpCards();
+    const myStat = statsByActorId.get(localActorId)
+      || [...statsByActorId.values()].find((s) => s.isYou)
+      || null;
+    // Rewards first, so the results card shows this match's XP.
+    if (typeof env.onSeriesFinished === 'function') {
+      env.onSeriesFinished({
+        won,
+        draw: false,
+        eliminations: myStat ? (myStat.eliminations || 0) : 0,
+        survivedSec: myStat ? (myStat.survivedSec || 0) : 0,
+      });
+    }
+    renderQuickResult(payload, won, mvpCards);
+    if (won) env.audio?.win?.();
+    else env.audio?.lose?.();
+    clearChimeTimers();
+    return { isHalftime: false, seriesOver: true, quick: true, won };
+  }
+
   function markActorBotTakeover(leftActorId, newMasterId = null) {
     if (!leftActorId) return;
     const patchRoster = (r) => {
@@ -1939,6 +2030,8 @@ export function createMatchFlowManager(env = {}) {
     skipHalftimeNow,
     markActorBotTakeover,
     getRoundNumber: () => roundNumber,
+    // The roster of the match being played (leavers already turned into AI), e.g. for a Quick rematch.
+    getActiveRoster: () => activeRoster,
     // Result of the series if the current (final) round ended now, without scoring it; the same points
     // are then used by handleRoundEnd, so the cinematic and the stats screen can never disagree.
     peekSeriesOutcome: () => {

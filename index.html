@@ -24,16 +24,16 @@
 <link rel="apple-touch-icon" href="assets/app_icons/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="assets/fonts/fonts.css">
-<link rel="stylesheet" href="style.css?v=37">
+<link rel="stylesheet" href="style.css?v=38">
 <link rel="stylesheet" href="hider_tricks.css?v=2">
 <link rel="stylesheet" href="seeker_gadgets.css?v=4">
 <link rel="stylesheet" href="world_events.css?v=4">
-<link rel="stylesheet" href="match_flow.css?v=3">
+<link rel="stylesheet" href="match_flow.css?v=4">
 <link rel="stylesheet" href="viral_highlights.css?v=5">
 <link rel="stylesheet" href="progression.css?v=6">
 <link rel="stylesheet" href="elemental_guns.css?v=5">
 <link rel="stylesheet" href="mobile_ui.css?v=11">
-<link rel="stylesheet" href="mobile_lobby.css?v=12">
+<link rel="stylesheet" href="mobile_lobby.css?v=13">
 <link rel="stylesheet" href="tutorial.css?v=3">
 <link rel="stylesheet" href="hue_layer.css?v=3">
 <link rel="stylesheet" href="status_fx.css?v=1">
@@ -51,6 +51,7 @@
     <div id="speedLines" aria-hidden="true"></div>
     <div id="worldBeaconsLayer" aria-hidden="true"></div>
     <div id="killBanner" class="hidden" aria-live="polite"></div>
+    <div id="quickCountdown" class="quick-countdown hidden" aria-live="polite"></div>
     <button id="btnHudSettings" class="round hud-gear" type="button" aria-label="In-Match Settings">⚙️</button>
     <button id="btnMute" class="round mute" aria-label="Sound on/off">🔊</button>
     <button id="btnQuality" class="gfx-pill hud-gfx" type="button" data-tier="ultra" aria-label="Graphics quality">✨ Ultra</button>
@@ -159,6 +160,7 @@
     </div>
 
     <div class="modes">
+      <button id="btnQuickToggle" class="quick-toggle" type="button" role="switch" aria-checked="false" aria-label="Quick 30-second rounds">⚡ Quick 30s <b class="qt-state">OFF</b></button>
       <button class="mode mode-hide" id="btnHide">
         <span class="crest-5v5">5v5</span>
         <span class="crest-emblem" aria-hidden="true">
@@ -329,6 +331,8 @@
       <h2 id="rTitle">Unseen!</h2>
       <div id="resultNewsTicker" class="gk-news-ticker hidden"></div>
       <p id="rSub"></p>
+      <p id="rQuickXp" class="r-quick-xp hidden"></p>
+      <button class="btn primary quick-rematch hidden" id="btnQuickRematch">⚡ Rematch · swap sides</button>
       <div id="resultAwardsSlot" class="gk-awards hidden"></div>
       <div id="resultMapVote" class="mv-wrap hidden"></div>
       <div class="r-row">
@@ -338,10 +342,11 @@
       </div>
       <button class="btn world-btn" id="btnNextMap">🗺️ Next Storybook World</button>
       <button class="link" id="btnMenu">Menu</button>
+      <button class="link r-details-toggle hidden" id="btnQuickDetails" type="button" aria-expanded="false">Details ▾</button>
     </div>
   </div>
 </div>
-<script type="module" src="main.js?v=149"></script>
+<script type="module" src="main.js?v=150"></script>
 <script>
 if (window.Capacitor) document.documentElement.classList.add('is-native-cap');
 if ('serviceWorker' in navigator) {

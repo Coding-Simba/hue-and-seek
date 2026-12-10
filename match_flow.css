@@ -1056,3 +1056,94 @@
     padding-right: 44px;
   }
 }
+
+/* ==========================================================================
+ * ⚡ Quick results (#result.quick-results): one compact column — outcome, reason line, XP line, the big
+ * REMATCH button and Menu. Awards, map vote, MVP cards, share box and the journey/XP card stay under a
+ * collapsed "Details" toggle. The doubled #result id outranks the 2-column mobile result grid
+ * (mobile_lobby.css, whose :has(#mvpSectionWrap…) selectors carry an id of their own).
+ * ========================================================================== */
+#app #result#result.quick-results .card {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 6px !important;
+  width: min(92vw, 440px) !important;
+  max-height: calc(100dvh - 14px) !important;
+  padding: 12px 18px 10px !important;
+  overflow-y: auto !important;
+  text-align: center;
+}
+#app #result#result.quick-results .card > * {
+  order: 20;
+  grid-column: auto !important;
+  grid-row: auto !important;
+  margin: 0 !important;
+}
+#app #result#result.quick-results .card .r-emoji {
+  order: 1;
+  display: block !important;
+  font-size: 34px !important;
+  line-height: 1 !important;
+}
+#app #result#result.quick-results .card h2 {
+  order: 2;
+  padding: 0 !important;
+  font-size: 26px !important;
+  line-height: 1.1 !important;
+}
+#app #result#result.quick-results .card > p#rSub {
+  order: 3;
+  display: block !important;
+  font-size: 13.5px !important;
+  line-height: 1.25 !important;
+}
+#app #result#result.quick-results #rQuickXp {
+  order: 4;
+  font-weight: 900;
+  font-size: 13px;
+  color: #6b5a2a;
+}
+#app #result#result.quick-results #btnQuickRematch {
+  order: 5;
+  flex: 0 0 auto;
+  min-height: 60px;
+  margin-top: 4px !important;
+  padding: 14px 12px !important;
+  border-radius: 20px !important;
+  font-size: 22px !important;
+  white-space: nowrap;
+}
+#app #result#result.quick-results #btnMenu {
+  order: 6;
+  position: static !important;
+  align-self: center;
+  min-height: 40px;
+  padding: 6px 22px !important;
+  border-radius: 999px !important;
+  background: rgba(65, 76, 54, 0.14) !important;
+  color: #414c36 !important;
+  font-size: 14px !important;
+  text-decoration: none !important;
+}
+#app #result#result.quick-results #btnQuickDetails {
+  order: 7;
+  align-self: center;
+  min-height: 36px;
+  font-size: 13px;
+}
+#app #result#result.quick-results .r-row,
+#app #result#result.quick-results #btnNextMap,
+#app #result#result.quick-results:not(.details-open) #resultNewsTicker,
+#app #result#result.quick-results:not(.details-open) #resultAwardsSlot,
+#app #result#result.quick-results:not(.details-open) #resultMapVote,
+#app #result#result.quick-results:not(.details-open) #seriesScoreboardBox,
+#app #result#result.quick-results:not(.details-open) #yourGameBox,
+#app #result#result.quick-results:not(.details-open) #mvpSectionWrap,
+#app #result#result.quick-results:not(.details-open) #resultRewardsSlot {
+  display: none !important;
+}
+#roundSeriesBadge.quick {
+  background: linear-gradient(180deg, #ffe08a, #f2b13a);
+  color: #3c2208;
+}

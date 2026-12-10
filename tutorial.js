@@ -16,6 +16,8 @@
  *     adapting automatically between Mobile Touch and Desktop Mouse/Keyboard!
  * ========================================================================== */
 
+import { isQuickPreferred } from './quick_mode.js?v=1';
+
 const STORAGE_HIDE = 'hs_tutorial_hide_done_v1';
 const STORAGE_SEEK = 'hs_tutorial_seek_done_v1';
 const STORAGE_REWARD_HIDE = 'hs_tutorial_hide_reward_v1';
@@ -460,14 +462,16 @@ export function createTutorialManager(env = {}) {
     syncDesktopBtn('btnHide', hideFirst);
     syncDesktopBtn('btnSeek', seekFirst);
 
-    // Mobile Lobby `#mobPlayHideBtn` / `#mobPlaySeekBtn` sub-caption
+    // Mobile Lobby `#mobPlayHideBtn` / `#mobPlaySeekBtn` sub-caption: what the button starts (the dojo comes
+    // first for a new player; with the ⚡ Quick toggle on, a Quick round).
+    const quick = isQuickPreferred();
     const mobHideSub = document.querySelector('#mobPlayHideBtn .mob-play-sub');
     if (mobHideSub) {
-      mobHideSub.textContent = hideFirst ? '🎓 Solo Dojo First' : '5v5 · Spirits';
+      mobHideSub.textContent = hideFirst ? '🎓 Solo Dojo First' : (quick ? 'Quick 30-second round' : '5v5 · Spirits');
     }
     const mobSeekSub = document.querySelector('#mobPlaySeekBtn .mob-play-sub');
     if (mobSeekSub) {
-      mobSeekSub.textContent = seekFirst ? '🎓 Solo Dojo First' : '5v5 · Hunters';
+      mobSeekSub.textContent = seekFirst ? '🎓 Solo Dojo First' : (quick ? 'Quick 30-second round' : '5v5 · Hunters');
     }
 
     // Picker modal status badges if mounted

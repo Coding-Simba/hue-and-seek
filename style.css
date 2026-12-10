@@ -523,6 +523,26 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
   transform: translate3d(-50%, 0, 0) scale(1);
 }
 
+/* ⚡ Quick: "Seekers land in 3…" countdown in the last seconds of the hide prep */
+#quickCountdown {
+  position: fixed;
+  left: 50%;
+  top: calc(env(safe-area-inset-top, 0px) + 84px);
+  transform: translateX(-50%);
+  z-index: 91;
+  pointer-events: none;
+  padding: 8px 22px;
+  border-radius: 999px;
+  background: rgba(30, 40, 26, 0.78);
+  border: 2px solid #ffd36b;
+  color: #fff3c9;
+  font-family: var(--fd, 'Fredoka', system-ui, sans-serif);
+  font-weight: 700;
+  font-size: 20px;
+  white-space: nowrap;
+  box-shadow: 0 6px 20px rgba(10, 16, 8, 0.4);
+}
+
 /* 1-Tap Emote Trigger Button (#btnEmoteToggle) */
 #btnEmoteToggle {
   position: fixed;
@@ -1362,6 +1382,44 @@ html:not(.is-mobile-touch) #title .modes {
   align-items: center;
   justify-content: center;
   gap: 18px;
+}
+/* ⚡ Quick 30s toggle chip, centred just above the Play crests */
+.quick-toggle { display: none; }
+html:not(.is-mobile-touch) #title #btnQuickToggle {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  min-height: 40px;
+  padding: 0 8px 0 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(30, 26, 16, 0.82);
+  border: 1.5px solid #d4a756;
+  color: #ffe9b0;
+  font-family: var(--fd);
+  font-weight: 700;
+  font-size: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+html:not(.is-mobile-touch) #title #btnQuickToggle .qt-state {
+  min-width: 36px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 233, 176, 0.2);
+  font-size: 12px;
+  font-weight: 900;
+}
+html:not(.is-mobile-touch) #title #btnQuickToggle.is-on {
+  background: linear-gradient(180deg, #ffe08a, #f2b13a);
+  color: #3c2208;
+}
+html:not(.is-mobile-touch) #title #btnQuickToggle.is-on .qt-state {
+  background: #3f8e2e;
+  color: #ffffff;
 }
 html:not(.is-mobile-touch) #title .mode {
   position: relative;

@@ -25,7 +25,7 @@ export const PHOTON_CONFIG = {
   region: '',
 
   // Matchmaking version bucket (bump when changing network packet layout)
-  appVersion: 'hueseek-5v5-v3',
+  appVersion: 'hueseek-5v5-v4',
 
   // Max matchmaking queue wait while another human is already in the room (seconds)
   queueMaxSeconds: 8,

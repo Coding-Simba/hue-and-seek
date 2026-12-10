@@ -15,8 +15,9 @@
  */
 
 import { Photon } from './vendor/photon-realtime.esm.js';
-import { PHOTON_CONFIG, resolvePhotonAppId, resolveAutoPhotonCluster } from './photon_config.js?v=8';
+import { PHOTON_CONFIG, resolvePhotonAppId, resolveAutoPhotonCluster } from './photon_config.js?v=9';
 import { TEAM_SIZE, pickBotHandles, randomPlayerHandle } from './ai_brains.js?v=18';
+import { normalizeRules, rosterTimings, QUICK_MAP_ID } from './quick_mode.js?v=1';
 
 const EVT_QUEUE_SNAPSHOT = 10;
 const EVT_MATCH_LOCK     = 11;
@@ -206,7 +207,7 @@ function createCloudPhotonTransport(appId, callbacks) {
     partyCode() {
       return activePartyCode;
     },
-    connectAndJoin({ mapId, myMeta, partyCode = '', quickPlay = false, rematchRoom = '' }) {
+    connectAndJoin({ mapId, myMeta, partyCode = '', quickPlay = false, rematchRoom = '', rules = 'classic' }) {
       closed = false;
       evPktSeq = 0;
       outboxBatch = [];
@@ -219,6 +220,10 @@ function createCloudPhotonTransport(appId, callbacks) {
       const isParty = Boolean(normParty);
       const isRematch = Boolean(rematchRoom && !isParty);
       const isQuickPlay = Boolean(quickPlay && !isParty && !isRematch);
+      // Quick and Classic players never share a public room: the rules are a listed room property and part of
+      // the room name (Quick rooms are all Meadowbrook, so they match map-agnostically like Quick Play).
+      const roomRules = normalizeRules(rules);
+      const isQuickRules = roomRules === 'quick';
       const partyRoomName = isParty ? `hs_party_${normParty}` : '';
       const rematchRoomName = isRematch ? String(rematchRoom).slice(0, 48) : '';
 
@@ -264,9 +269,9 @@ function createCloudPhotonTransport(appId, callbacks) {
           isOpen: true,
           maxPlayers: TEAM_SIZE * 2,
           customGameProperties: isParty
-            ? { map: mapId, phase: 'party', shard: `party_${normParty}`, partyCode: normParty }
-            : { map: mapId, phase: 'queue', shard },
-          propsListedInLobby: ['map', 'phase', 'shard'],
+            ? { map: mapId, phase: 'party', shard: `party_${normParty}`, partyCode: normParty, rules: roomRules }
+            : { map: mapId, phase: 'queue', shard, rules: roomRules },
+          propsListedInLobby: ['map', 'phase', 'shard', 'rules'],
         };
         if (useFusionPlugin) opts.plugins = ['FusionPlugin'];
         return opts;
@@ -298,8 +303,9 @@ function createCloudPhotonTransport(appId, callbacks) {
             !r.removed &&
             r.isOpen !== false &&
             (r.playerCount || 0) < TEAM_SIZE * 2 &&
-            (isQuickPlay || r.getCustomProperty('map') === mapId) &&
+            (isQuickPlay || isQuickRules || r.getCustomProperty('map') === mapId) &&
             r.getCustomProperty('phase') === 'queue' &&
+            normalizeRules(r.getCustomProperty('rules')) === roomRules &&
             (r.getCustomProperty('shard') || 'global') === shard &&
             !blockedNames.has(r.name)
           )
@@ -317,7 +323,9 @@ function createCloudPhotonTransport(appId, callbacks) {
 
         let candidateName = null;
         for (let slot = 0; slot < 24; slot++) {
-          const nm = isQuickPlay ? `hs_${shard}_qp_${slot}` : `hs_${shard}_${mapId}_${slot}`;
+          const nm = isQuickRules
+            ? `hs_${shard}_qk_${slot}`
+            : (isQuickPlay ? `hs_${shard}_qp_${slot}` : `hs_${shard}_${mapId}_${slot}`);
           if (!busyNames.has(nm)) {
             candidateName = nm;
             break;
@@ -326,9 +334,9 @@ function createCloudPhotonTransport(appId, callbacks) {
 
         triedRoomName = candidateName;
         directJoinRetries = 0;
-        const expectedProps = isQuickPlay
-          ? { phase: 'queue', shard }
-          : { map: mapId, phase: 'queue', shard };
+        const expectedProps = (isQuickPlay || isQuickRules)
+          ? { phase: 'queue', shard, rules: roomRules }
+          : { map: mapId, phase: 'queue', shard, rules: roomRules };
         client.joinRandomOrCreateRoom(
           {
             expectedCustomRoomProperties: expectedProps,
@@ -686,9 +694,10 @@ function createGlobalCloudRelayTransport(callbacks) {
 
   const subCallbacks = new Map();
 
-  const lobbyTopicOf = (mId) => `hueseek/v4/${shard}/lobby/${mId}`;
+  // v5: rosters carry `rules` (Quick / Classic), and each rule set has its own lobby topic so the two never meet.
+  const lobbyTopicOf = (mId, rules) => `hueseek/v5/${shard}/lobby/${normalizeRules(rules)}/${mId}`;
   const partyTopicOf = (code) => `hueseek/v1/party/${code}`;
-  const roomTopicOf = (rId) => (activePartyCode ? partyTopicOf(activePartyCode) : `hueseek/v4/${shard}/room/${rId}`);
+  const roomTopicOf = (rId) => (activePartyCode ? partyTopicOf(activePartyCode) : `hueseek/v5/${shard}/room/${rId}`);
 
   function nextPacketId() {
     pktSeq = (pktSeq % 65000) + 1;
@@ -814,7 +823,7 @@ function createGlobalCloudRelayTransport(callbacks) {
     if (closed || !joined || !room || room.phase !== 'queue') return;
     if (masterPeerId() !== myId || room.peers.size >= TEAM_SIZE * 2) return;
     const me = room.peers.get(myId) || myPeer;
-    mqttPublish(lobbyTopicOf(room.mapId), {
+    mqttPublish(lobbyTopicOf(room.mapId, room.rules), {
       type: 'ROOM_BEACON',
       roomId: room.id,
       mapId: room.mapId,
@@ -921,10 +930,11 @@ function createGlobalCloudRelayTransport(callbacks) {
     brokerUrl() {
       return activeBrokerUrl;
     },
-    connectAndJoin({ mapId, myMeta, partyCode = '' }) {
+    connectAndJoin({ mapId, myMeta, partyCode = '', rules = 'classic' }) {
       closed = false;
       joined = false;
       connAcked = false;
+      const roomRules = normalizeRules(rules);
       rxBuf = new Uint8Array(0);
       activePartyCode = normalizePartyCode(partyCode);
       const isParty = Boolean(activePartyCode);
@@ -950,7 +960,7 @@ function createGlobalCloudRelayTransport(callbacks) {
       };
       localPeerRef = myPeer;
 
-      const lobbyTopic = lobbyTopicOf(mapId);
+      const lobbyTopic = lobbyTopicOf(mapId, roomRules);
       let bestOffer = null;
 
       function applyIncomingPeerPatch(target, rawIncoming) {
@@ -976,13 +986,14 @@ function createGlobalCloudRelayTransport(callbacks) {
 
         // ---- Lobby Discovery & Simultaneous Queue Auto-Merge (Public Matchmaking ONLY) ----
         if (!isParty && topic === lobbyTopic) {
-          if (m.type === 'DISCOVER' && m.fromId && m.fromId !== myId && joined && room && room.phase === 'queue' && room.mapId === m.mapId) {
+          if (m.type === 'DISCOVER' && m.fromId && m.fromId !== myId && joined && room && room.phase === 'queue' && room.mapId === m.mapId && normalizeRules(m.rules) === roomRules) {
             if (masterPeerId() === myId && room.peers.size < TEAM_SIZE * 2) {
               mqttPublish(lobbyTopic, {
                 type: 'OFFER',
                 targetId: m.fromId,
                 roomId: room.id,
                 mapId: room.mapId,
+                rules: roomRules,
                 createdAt: room.createdAt,
                 peers: sortedPeers(),
               });
@@ -990,7 +1001,7 @@ function createGlobalCloudRelayTransport(callbacks) {
             return;
           }
 
-          if (m.type === 'OFFER' && !joined && m.targetId === myId && m.mapId === mapId && Array.isArray(m.peers)) {
+          if (m.type === 'OFFER' && !joined && m.targetId === myId && m.mapId === mapId && normalizeRules(m.rules) === roomRules && Array.isArray(m.peers)) {
             if (
               !bestOffer ||
               m.peers.length > bestOffer.peers.length ||
@@ -1171,7 +1182,7 @@ function createGlobalCloudRelayTransport(callbacks) {
 
         mqttSubscribe(lobbyTopic, () => {
           if (closed) return;
-          mqttPublish(lobbyTopic, { type: 'DISCOVER', fromId: myId, mapId });
+          mqttPublish(lobbyTopic, { type: 'DISCOVER', fromId: myId, mapId, rules: roomRules });
           discoverTimer = setTimeout(() => {
             if (closed) return;
             if (bestOffer && bestOffer.roomId) {
@@ -1185,6 +1196,7 @@ function createGlobalCloudRelayTransport(callbacks) {
               room = {
                 id: bestOffer.roomId,
                 mapId,
+                rules: roomRules,
                 phase: 'queue',
                 createdAt: bestOffer.createdAt || Date.now(),
                 peers: mapPeers,
@@ -1201,6 +1213,7 @@ function createGlobalCloudRelayTransport(callbacks) {
               room = {
                 id: `hs_${mapId}_${createdAt.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
                 mapId,
+                rules: roomRules,
                 phase: 'queue',
                 createdAt,
                 peers: new Map([[myId, myPeer]]),
@@ -1388,7 +1401,7 @@ function createGlobalCloudRelayTransport(callbacks) {
     lockRoom() {
       if (!room) return;
       room.phase = 'playing';
-      if (!activePartyCode) mqttUnsubscribe(lobbyTopicOf(room.mapId));
+      if (!activePartyCode) mqttUnsubscribe(lobbyTopicOf(room.mapId, room.rules));
       mqttPublish(roomTopicOf(room.id), { type: 'LOCK_ROOM', roomId: room.id });
     },
 
@@ -1540,9 +1553,10 @@ function createLocalRoomTransport(callbacks) {
     partyCode() {
       return activePartyCode;
     },
-    connectAndJoin({ mapId, myMeta, partyCode = '' }) {
+    connectAndJoin({ mapId, myMeta, partyCode = '', rules = 'classic' }) {
       closed = false;
       joined = false;
+      const roomRules = normalizeRules(rules);
       activePartyCode = normalizePartyCode(partyCode);
       const isParty = Boolean(activePartyCode);
       const myPeer = {
@@ -1564,6 +1578,7 @@ function createLocalRoomTransport(callbacks) {
         room = {
           id: isParty ? `hs_party_${activePartyCode}` : `solo_${Date.now().toString(36)}`,
           mapId,
+          rules: roomRules,
           phase: isParty ? 'party' : 'queue',
           peers: new Map([[myId, myPeer]]),
         };
@@ -1571,7 +1586,8 @@ function createLocalRoomTransport(callbacks) {
         return;
       }
 
-      chan = new BroadcastChannel(isParty ? `hueseek_party_${activePartyCode}` : 'hueseek_photon_shared_v1');
+      // v2: rosters carry `rules`; discovery only pairs queues that asked for the same rules.
+      chan = new BroadcastChannel(isParty ? `hueseek_party_${activePartyCode}` : 'hueseek_photon_shared_v2');
       let bestOffer = null;
 
       function applyIncomingLocalPatch(target, incoming) {
@@ -1595,7 +1611,7 @@ function createLocalRoomTransport(callbacks) {
         if (closed || !ev?.data) return;
         const m = ev.data;
 
-        if (!isParty && m.type === 'DISCOVER' && joined && room && room.phase === 'queue' && room.mapId === m.mapId) {
+        if (!isParty && m.type === 'DISCOVER' && joined && room && room.phase === 'queue' && room.mapId === m.mapId && normalizeRules(m.rules) === room.rules) {
           // Room stays open to real humans even while provisional backfill bots are visible!
           if (masterPeerId() === myId && room.peers.size < TEAM_SIZE * 2) {
             post({
@@ -1603,13 +1619,14 @@ function createLocalRoomTransport(callbacks) {
               targetId: m.fromId,
               roomId: room.id,
               mapId: room.mapId,
+              rules: room.rules,
               peers: sortedPeers(),
             });
           }
           return;
         }
 
-        if (!isParty && m.type === 'OFFER' && !joined && m.targetId === myId && m.mapId === mapId) {
+        if (!isParty && m.type === 'OFFER' && !joined && m.targetId === myId && m.mapId === mapId && normalizeRules(m.rules) === roomRules) {
           if (!bestOffer || m.peers.length > bestOffer.peers.length) {
             bestOffer = m;
           }
@@ -1709,7 +1726,7 @@ function createLocalRoomTransport(callbacks) {
         return;
       }
 
-      post({ type: 'DISCOVER', fromId: myId, mapId });
+      post({ type: 'DISCOVER', fromId: myId, mapId, rules: roomRules });
 
       discoverTimer = setTimeout(() => {
         if (closed) return;
@@ -1720,7 +1737,7 @@ function createLocalRoomTransport(callbacks) {
           }
           myPeer.joinSeq = Date.now() + Math.random() + 10;
           mapPeers.set(myId, myPeer);
-          room = { id: bestOffer.roomId, mapId, phase: 'queue', peers: mapPeers };
+          room = { id: bestOffer.roomId, mapId, rules: roomRules, phase: 'queue', peers: mapPeers };
           post({ type: 'JOIN', roomId: room.id, peer: myPeer });
           finalizeJoin(myPeer);
           callbacks.onPeersChanged?.(sortedPeers());
@@ -1728,6 +1745,7 @@ function createLocalRoomTransport(callbacks) {
           room = {
             id: `hs_${mapId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
             mapId,
+            rules: roomRules,
             phase: 'queue',
             peers: new Map([[myId, myPeer]]),
           };
@@ -2550,29 +2568,31 @@ export function createMultiplayerManager(hooks = {}) {
       ping: slot.isBot ? 0 : (slot.basePing || 0),
     }));
 
-    const bothHumanSides = composed.hasHumanHiders && composed.hasHumanSeekers;
+    // The match rules travel with the roster (EVT_MATCH_LOCK), so every client applies the composer's rules.
+    const rules = normalizeRules(queueCfg?.rules);
     return {
       roomId: roomId || 'local',
       partyCode: partyCode || '',
-      mapId,
+      // Quick matches are Meadowbrook-only, whatever map a party member had picked.
+      mapId: rules === 'quick' ? QUICK_MAP_ID : mapId,
+      rules,
       roundNumber: 1,
       humanCount: realPeers.length,
       isLiveRoom: realPeers.length >= 2,
       masterActorId: masterActorId || (realPeers[0] && realPeers[0].actorId) || myActorId,
       hasHumanHiders: composed.hasHumanHiders,
       hasHumanSeekers: composed.hasHumanSeekers,
-      prepSeconds: composed.hasHumanHiders ? 30 : 10,
-      huntSeconds: 110,
+      ...rosterTimings(rules, composed.hasHumanHiders),
       hiders,
       seekers,
     };
   }
 
-  function buildInstantLocalRoster(mode, mapId, spiritMap, elemGun = 'water') {
+  function buildInstantLocalRoster(mode, mapId, spiritMap, elemGun = 'water', rules = 'classic') {
     myActorId = 'local';
     currentRound = 1;
     const meta = hooks.getWorldMeta ? hooks.getWorldMeta(mapId) : {};
-    queueCfg = { mode, mapId, spiritMap: spiritMap || 'auto', elemGun: elemGun || 'water', worldTitle: '', maxSec: 30 };
+    queueCfg = { mode, mapId, spiritMap: spiritMap || 'auto', elemGun: elemGun || 'water', worldTitle: '', maxSec: 30, rules: normalizeRules(rules) };
     schedule = buildAiFillSchedule(0, [getPlayerName()], mapId, meta.mapOrder);
     const me = {
       actorId: 'local',
@@ -2874,7 +2894,11 @@ export function createMultiplayerManager(hooks = {}) {
   }
 
   function executePartyMatchLaunch(mode = 'hide', opts = {}, peerTeamOverride = null) {
-    const targetMapId = sanitizeMapId(opts.mapId) || partyMapId || resolveDefaultMapId() || 'meadow';
+    // The party member who launches decides the rules (their lobby preference); the roster carries them to the others.
+    const rules = normalizeRules(opts.rules || hooks.getPreferredRules?.());
+    const targetMapId = rules === 'quick'
+      ? QUICK_MAP_ID
+      : (sanitizeMapId(opts.mapId) || partyMapId || resolveDefaultMapId() || 'meadow');
     if (isPartyHost && targetMapId !== partyMapId) {
       partyMapId = targetMapId;
     }
@@ -2938,6 +2962,7 @@ export function createMultiplayerManager(hooks = {}) {
       elemGun: loadout.elemGun,
       worldTitle: loadout.worldTitle,
       maxSec: 30,
+      rules,
     };
     schedule = buildAiFillSchedule(
       0,
@@ -3159,8 +3184,9 @@ export function createMultiplayerManager(hooks = {}) {
     };
   }
 
-  function enterQueue({ mode = 'hide', mapId = 'meadow', spiritMap = 'auto', hat = 'none', elemGun = 'water', worldTitle = 'Storybook World', maxSecOverride = null, quickPlay = false, rematchRoom = '' } = {}) {
+  function enterQueue({ mode = 'hide', mapId = 'meadow', spiritMap = 'auto', hat = 'none', elemGun = 'water', worldTitle = 'Storybook World', maxSecOverride = null, quickPlay = false, rematchRoom = '', rules = null } = {}) {
     partyPrefTeam = mode === 'seek' ? 'seekers' : 'hiders';
+    const queueRules = normalizeRules(rules || hooks.getPreferredRules?.());
 
     if (partyCode) {
       leaveSession({ keepPartyTransport: true });
@@ -3197,6 +3223,7 @@ export function createMultiplayerManager(hooks = {}) {
         worldTitle: effectiveWorldTitle,
         maxSec,
         waitForHumans: true,
+        rules: queueRules,
       };
 
       const existingPeers = transport && transport.isJoined() ? transport.getPeers() : [];
@@ -3242,7 +3269,7 @@ export function createMultiplayerManager(hooks = {}) {
     resetQueueConnectState();
     // A rematch of a match that had other humans expects them back, so it keeps the full window open for them.
     const waitForHumans = Boolean(rematchRoom) && (lastQueueResult?.humans || 1) >= 2;
-    queueCfg = { mode, mapId, spiritMap, hat, elemGun, worldTitle, maxSec, waitForHumans };
+    queueCfg = { mode, mapId, spiritMap, hat, elemGun, worldTitle, maxSec, waitForHumans, rules: queueRules };
     schedule = buildAiFillSchedule(aiFillSec(maxSec), [getPlayerName()], mapId, meta.mapOrder);
 
     const myMeta = {
@@ -3254,7 +3281,7 @@ export function createMultiplayerManager(hooks = {}) {
       ping: 19 + ((Math.random() * 24) | 0),
     };
 
-    const startOpts = { mapId, myMeta, quickPlay: Boolean(quickPlay), rematchRoom: rematchRoom || '' };
+    const startOpts = { mapId, myMeta, quickPlay: Boolean(quickPlay), rematchRoom: rematchRoom || '', rules: queueRules };
     offlineFallback = isNetworkOffline();
     if (offlineFallback) {
       transport = createLocalRoomTransport(attachTransportCallbacks(startOpts, 'shared-local'));
@@ -3276,8 +3303,10 @@ export function createMultiplayerManager(hooks = {}) {
     return Boolean(partyCode || lastMatchRoomId || activeRoster?.roomId);
   }
 
-  function rematchSameLobby({ mode = 'hide', mapId = null, spiritMap = 'auto', hat = 'none', elemGun = 'water', worldTitle = null, maxSecOverride = null } = {}) {
+  function rematchSameLobby({ mode = 'hide', mapId = null, spiritMap = 'auto', hat = 'none', elemGun = 'water', worldTitle = null, maxSecOverride = null, rules = null } = {}) {
     const cleanMode = mode === 'seek' ? 'seek' : 'hide';
+    // A rematch keeps the rules of the match just played.
+    const rematchRules = normalizeRules(rules || activeRoster?.rules || hooks.getPreferredRules?.());
     const targetMapId = sanitizeMapId(mapId) || lastMatchMapId || resolveDefaultMapId() || 'meadow';
     const resolvedTitle = worldTitle || resolveWorldTitle(targetMapId);
     if (partyCode) {
@@ -3289,6 +3318,7 @@ export function createMultiplayerManager(hooks = {}) {
         elemGun,
         worldTitle: resolvedTitle,
         maxSecOverride,
+        rules: rematchRules,
       });
     }
     const baseRaw = String(lastMatchRoomId || activeRoster?.roomId || `qp_${targetMapId}`).replace(/^hs_rm_/, '').replace(/_g\d+$/, '');
@@ -3309,6 +3339,7 @@ export function createMultiplayerManager(hooks = {}) {
       maxSecOverride,
       quickPlay: false,
       rematchRoom: nextRematchRoom,
+      rules: rematchRules,
     });
   }
 
@@ -3691,6 +3722,23 @@ export function createMultiplayerManager(hooks = {}) {
     }
   }
 
+  // A solo match that starts without a queue (the Quick rematch: same roster and bots, sides swapped).
+  // No transport: the room of the previous match (if any) is already left.
+  function adoptSoloRoster(roster) {
+    leaveSession();
+    if (!roster) return;
+    myActorId = roster.localActorId || myActorId || 'local';
+    currentRound = roster.roundNumber || 1;
+    activeRoster = roster;
+    lastQueueResult = {
+      waitMs: 0,
+      humans: 1,
+      bots: [...(roster.hiders || []), ...(roster.seekers || [])].filter((p) => p && p.isBot).length,
+      transport: transportTier(),
+    };
+    state = 'solo_match';
+  }
+
   // Auto-check URL deep-link invite (?room=XXXX or #room=XXXX) on boot once host script finishes wiring
   if (typeof window !== 'undefined') {
     window.addEventListener('hueseek:deeplink', (ev) => {
@@ -3733,6 +3781,7 @@ export function createMultiplayerManager(hooks = {}) {
     isOffline,
     getOfflineReason,
     getLastQueueResult: () => (lastQueueResult ? Object.assign({}, lastQueueResult) : null),
+    adoptSoloRoster,
     transportTier,
     isNetworkOffline,
     update,

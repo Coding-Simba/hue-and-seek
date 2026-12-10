@@ -15,6 +15,8 @@
  *      and `#mobMapTransition` paint cleanly at 60 FPS before 3D map rebuild.
  * ========================================================================== */
 
+import { isQuickPreferred, setQuickPreferred, onQuickPreferenceChange } from './quick_mode.js?v=1';
+
 const FALLBACK_WORLDS = [
   {
     id: 'meadow',
@@ -1292,6 +1294,7 @@ export function createMobileLobbyManager(env = {}) {
         </button>
 
         <div id="mobPlayCluster">
+          <button type="button" id="mobQuickToggle" class="mob-quick-toggle" role="switch" aria-checked="false" aria-label="Quick 30-second rounds">⚡ Quick 30s <b class="qt-state">OFF</b></button>
           <button type="button" class="mob-play-btn" id="mobPlayHideBtn" aria-label="Play Hide 5v5 as Spirits">
             <span class="mob-play-main">🎭 PLAY HIDE</span>
             <span class="mob-play-sub">5v5 · Spirits</span>
@@ -1681,6 +1684,12 @@ export function createMobileLobbyManager(env = {}) {
       openWorldModal();
     });
 
+    document.getElementById('mobQuickToggle')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      haptic('light');
+      setQuickPreferred(!isQuickPreferred());
+    });
+
     document.getElementById('mobPlayHideBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       haptic('medium');
@@ -2030,6 +2039,19 @@ export function createMobileLobbyManager(env = {}) {
     }
   }
 
+  // ⚡ Quick 30s chip above the Play buttons. (The Play buttons' sub-captions are written by the tutorial's
+  // syncLobbyBadges, which also knows whether the dojo comes first.)
+  function syncQuickToggle() {
+    const on = isQuickPreferred();
+    const chip = document.getElementById('mobQuickToggle');
+    if (chip) {
+      chip.classList.toggle('is-on', on);
+      chip.setAttribute('aria-checked', on ? 'true' : 'false');
+      const st = chip.querySelector('.qt-state');
+      if (st) st.textContent = on ? 'ON' : 'OFF';
+    }
+  }
+
   function mount() {
     if (typeof document === 'undefined') return;
     ensureStylesheetLinked();
@@ -2042,7 +2064,9 @@ export function createMobileLobbyManager(env = {}) {
       buildLobbyShellDOM(titleEl);
       buildSubModalsDOM(appEl);
       mounted = true;
+      onQuickPreferenceChange(syncQuickToggle);
     }
+    syncQuickToggle();
 
     bindEventsAndObservers();
     resolveMP();

@@ -814,10 +814,53 @@ html.is-mobile-touch .mob-wc-ChangePill {
 /* Bottom-Right: Dual Premium 3D Arcade Play Buttons (#mobPlayCluster) */
 html.is-mobile-touch #mobPlayCluster {
   pointer-events: auto;
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
+}
+
+/* ⚡ Quick 30s toggle chip, pinned just above the Play buttons (absolute, so the dock layout is unchanged) */
+html.is-mobile-touch #mobQuickToggle {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 9px);
+  min-height: 40px;
+  padding: 0 8px 0 14px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(255, 251, 242, 0.95);
+  border: 2px solid #e0c98a;
+  box-shadow: 0 3px 0 rgba(90, 70, 20, 0.25), 0 8px 18px rgba(18, 30, 14, 0.3);
+  color: #3c3f2c;
+  font-family: var(--fd, 'Fredoka', system-ui, sans-serif);
+  font-weight: 700;
+  font-size: 14px;
+  white-space: nowrap;
+  touch-action: manipulation;
+  pointer-events: auto;
+}
+html.is-mobile-touch #mobQuickToggle .qt-state {
+  min-width: 34px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #d9d2bf;
+  color: #5b5a4a;
+  font-size: 11px;
+  font-weight: 900;
+  text-align: center;
+}
+html.is-mobile-touch #mobQuickToggle.is-on {
+  background: linear-gradient(180deg, #fff0b8 0%, #ffd05a 100%);
+  border-color: #f0a92a;
+  color: #4d3005;
+}
+html.is-mobile-touch #mobQuickToggle.is-on .qt-state {
+  background: #3f8e2e;
+  color: #ffffff;
 }
 
 html.is-mobile-touch .mob-play-btn {

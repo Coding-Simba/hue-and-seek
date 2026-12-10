@@ -16,14 +16,14 @@ import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometry
 import { createEndCinematic } from './end_cinematic.js';
 import { createWorldOptimizer } from './world_optimizer.js?v=6';
 import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager } from './ai_brains.js?v=18';
-import { PHOTON_CONFIG } from './photon_config.js?v=8';
-import { createMultiplayerManager } from './multiplayer.js?v=21';
+import { PHOTON_CONFIG } from './photon_config.js?v=9';
+import { createMultiplayerManager } from './multiplayer.js?v=22';
 import { createHiderTricksManager, playTauntPreview } from './hider_tricks.js?v=11';
 import { createSeekerGadgetsManager } from './seeker_gadgets.js?v=11';
 import { createWorldEventsManager } from './world_events.js?v=5';
-import { createMatchFlowManager } from './match_flow.js?v=10';
+import { createMatchFlowManager, swapRosterSides } from './match_flow.js?v=11';
 import { createViralHighlightsManager } from './viral_highlights.js?v=9';
-import { createProgressionManager, isDevToolsEnabled } from './progression.js?v=13';
+import { createProgressionManager, isDevToolsEnabled } from './progression.js?v=14';
 import { createCloudSave } from './cloud_save.js?v=3';
 import { createAnalytics } from './analytics.js?v=3';
 import { CLOUD_CONFIG } from './cloud_config.js?v=1';
@@ -64,10 +64,10 @@ import {
   buildMeadowFeatures,
 } from './world/meadow_features.js?v=5';
 import { createMobileControlsManager } from './mobile_controls.js?v=12';
-import { createMobileLobbyManager } from './mobile_lobby.js?v=13';
+import { createMobileLobbyManager } from './mobile_lobby.js?v=14';
 import { createMobilePerfManager, probeHalfFloatSupport } from './mobile_perf.js?v=8';
-import { createSeekerSkyDropManager } from './seeker_skydrop.js?v=9';
-import { createTutorialManager } from './tutorial.js?v=3';
+import { createSeekerSkyDropManager } from './seeker_skydrop.js?v=10';
+import { createTutorialManager } from './tutorial.js?v=4';
 const GAME_VERSION = '8.4.0';
 import { createHueLayerManager, HUE_RULES } from './hue_layer.js?v=5';
 import { createStatusFxManager } from './status_fx.js?v=1';
@@ -75,6 +75,10 @@ import { createGenreKingManager } from './genre_king.js?v=4';
 import { createPainterlyGfxManager, buildReliefBumpTexture, buildPBRMapsFromCanvas } from './painterly_gfx.js?v=4';
 import { createTier1VisualsManager, GRASS_BEND_UNIFORM_DECL, GRASS_BEND_VERTEX_GLSL } from './tier1_visuals.js?v=2';
 import { createNextGenRendererBridge, createNextGenAssetLoader, probeWebGPUAdapter } from './nextgen_pipeline.js?v=2';
+import {
+  QUICK_RULES, QUICK_MAP_ID, QUICK_COUNTDOWN_SEC, isQuickPreferred, setQuickPreferred, onQuickPreferenceChange,
+  preferredRules, setActiveRules, isQuickMatch, normalizeRules,
+} from './quick_mode.js?v=1';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 // BVH-accelerated raycasts: sight lines, camera bumps and water hits test a few triangles instead of whole buildings
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -83,10 +87,11 @@ THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
 let analytics = null;
 
-// Analytics `variant`: which rules the player's matches use ('classic' | 'quick'). Only Classic exists so far,
-// so the lobby preference and the running match always agree.
+// Analytics `variant` ('classic' | 'quick'): the rules of the match being played (or just finished, on its results
+// screen); in the lobby and the queue, the rules the player's next match asks for.
 function rulesVariant() {
-  return 'classic';
+  if (isQuickMatch()) return 'quick';
+  return G.phase === 'menu' || G.phase === 'charselect' ? preferredRules() : 'classic';
 }
 
 // Network health telemetry: k = 'fallback' | 'unreachable' | 'peer_left' | 'left_hidden' | 'roster_rescue'.
@@ -2539,7 +2544,7 @@ const meadowExpansion = {
 function getMeadowSimSec(rawSec = simNow() / 1000) {
   if (G.phase !== 'menu' && G.phase !== 'vs' && G.player && !G.isTutorial) {
     if (G.phase === 'hide' || G.phase === 'ready') {
-      const prepDur = G.mode === 'seek' ? ROUND.seekReady : ROUND.hide;
+      const prepDur = isQuickMatch() && G.prepDuration ? G.prepDuration : (G.mode === 'seek' ? ROUND.seekReady : ROUND.hide);
       return Math.max(0, prepDur - (G.t || 0));
     }
     const huntDur = G.huntDuration || (G.mode === 'seek' ? ROUND.seek : ROUND.survive);
@@ -5068,7 +5073,7 @@ function rescueUnplayableRoster(roster, mode) {
   if (roster.mapId && MAP_REGISTRY[roster.mapId] && roster.mapId !== activeMapId) {
     selectMap(roster.mapId, { allowGuest: true, fromPartySync: true });
   }
-  const rescue = MP.buildInstantLocalRoster(mode, activeMapId, selectedSpirit, progression ? progression.getActiveElemGun() : 'water');
+  const rescue = MP.buildInstantLocalRoster(mode, activeMapId, selectedSpirit, progression ? progression.getActiveElemGun() : 'water', roster.rules);
   // The match was already counted (match_start) when the original roster locked.
   rescue._seriesStarted = true;
   if (matchFlow) matchFlow.startSeries(rescue);
@@ -5094,9 +5099,10 @@ function playVsIntro(roster, durOverride = null) {
   const humans = Math.max(1, roster.humanCount || 1);
   const aiCount = [...(roster.hiders || []), ...(roster.seekers || [])].filter((p) => p && p.isBot).length;
   if ($('vsKicker')) {
+    const quickTag = normalizeRules(roster.rules) === 'quick' ? '⚡ QUICK 30s · ' : '';
     $('vsKicker').textContent = humans >= 2
-      ? `✨ MATCH READY · 5 VS 5 ONLINE · ${humans} PLAYERS${aiCount ? ` + ${aiCount} AI` : ''} ✨`
-      : `✨ MATCH READY · 5 VS 5 · YOU + ${aiCount} AI ✨`;
+      ? `✨ ${quickTag}MATCH READY · 5 VS 5 ONLINE · ${humans} PLAYERS${aiCount ? ` + ${aiCount} AI` : ''} ✨`
+      : `✨ ${quickTag}MATCH READY · 5 VS 5 · YOU + ${aiCount} AI ✨`;
   }
   // Pings are only shown for humans in a live room; AI never gets one.
   const showPings = humans >= 2;
@@ -5181,13 +5187,20 @@ function showQueueWhileLoading(mode, opts) {
     if ($('queueScreen') && $('queueScreen').classList.contains('on')) return;
     const def = MAP_REGISTRY[activeMapId] || MEADOW_DEF;
     if ($('qWorldTitle')) $('qWorldTitle').textContent = def.title;
-    if ($('qRoleBadge')) $('qRoleBadge').textContent = mode === 'seek' ? '💦 Queueing as Seeker · Seek 5v5' : '🎭 Queueing as Spirit · Hide 5v5';
+    if ($('qRoleBadge')) $('qRoleBadge').textContent = queueRoleBadge(mode, normalizeRules(opts.rules || preferredRules()));
     $('hud').classList.add('hidden');
     initQueueSlotsDOM();
     if ($('queueScreen')) $('queueScreen').classList.add('on');
   } catch (_) { /* the normal path below sets the screen up once READY */ }
 }
 
+function queueRoleBadge(mode, rules) {
+  const kind = rules === 'quick' ? 'Quick 30s' : (mode === 'seek' ? 'Seek 5v5' : 'Hide 5v5');
+  return mode === 'seek' ? `💦 Queueing as Seeker · ${kind}` : `🎭 Queueing as Spirit · ${kind}`;
+}
+
+// opts.rules: the rules this queue asks for ('quick' | 'classic'). Re-queues after a match pass the rules of the match
+// just played; otherwise the lobby's ⚡ Quick toggle decides.
 function enterMatchQueue(mode = 'hide', opts = {}) {
   if (analytics && !opts._anTracked) {
     opts._anTracked = true;
@@ -5213,6 +5226,10 @@ function enterMatchQueue(mode = 'hide', opts = {}) {
   clearRound();
   G.phase = 'menu';
   G.mode = mode;
+  const rules = normalizeRules(opts.rules || preferredRules());
+  const isQuickQueue = rules === 'quick';
+  // No match is running while queueing; the locked roster sets the rules of the next one.
+  setActiveRules('classic');
 
   const nameIn = $('playerNameInput');
   if (nameIn && nameIn.value.trim()) {
@@ -5220,9 +5237,15 @@ function enterMatchQueue(mode = 'hide', opts = {}) {
     nameIn.value = MP.getPlayerName();
   }
 
-  const useQuickPlay = Boolean(quickPlayAnyMap && !(MP && MP.partyCode) && !opts.rematch && !opts.specificMap);
+  const useQuickPlay = Boolean(!isQuickQueue && quickPlayAnyMap && !(MP && MP.partyCode) && !opts.rematch && !opts.specificMap);
   let targetQueueMap = activeMapId;
-  if (useQuickPlay) {
+  if (isQuickQueue) {
+    // Quick matches are Meadowbrook-only.
+    targetQueueMap = QUICK_MAP_ID;
+    if (MAP_REGISTRY[QUICK_MAP_ID] && activeMapId !== QUICK_MAP_ID) {
+      selectMap(QUICK_MAP_ID, { allowGuest: true, fromPartySync: true });
+    }
+  } else if (useQuickPlay) {
     targetQueueMap = pickQuickPlayMap();
     if (targetQueueMap && MAP_REGISTRY[targetQueueMap] && targetQueueMap !== activeMapId) {
       selectMap(targetQueueMap, { allowGuest: true, fromPartySync: true });
@@ -5232,13 +5255,9 @@ function enterMatchQueue(mode = 'hide', opts = {}) {
   if ($('qWorldTitle')) {
     $('qWorldTitle').textContent = opts.rematch
       ? `🔁 Rematch · ${def.title}`
-      : (useQuickPlay ? `⚡ Quick Play · ${def.title}` : def.title);
+      : (isQuickQueue ? `⚡ Quick 30s · ${def.title}` : (useQuickPlay ? `⚡ Quick Play · ${def.title}` : def.title));
   }
-  if ($('qRoleBadge')) {
-    $('qRoleBadge').textContent = mode === 'seek'
-      ? '💦 Queueing as Seeker · Seek 5v5'
-      : '🎭 Queueing as Spirit · Hide 5v5';
-  }
+  if ($('qRoleBadge')) $('qRoleBadge').textContent = queueRoleBadge(mode, rules);
 
   $('title').classList.remove('on');
   $('result').classList.remove('on');
@@ -5260,6 +5279,7 @@ function enterMatchQueue(mode = 'hide', opts = {}) {
     worldTitle: def.title,
     maxSecOverride: opts.maxSecOverride ?? null,
     quickPlay: useQuickPlay,
+    rules,
   };
   if (opts.rematch && MP && typeof MP.rematchSameLobby === 'function') {
     MP.rematchSameLobby(queuePayload);
@@ -5268,14 +5288,56 @@ function enterMatchQueue(mode = 'hide', opts = {}) {
   }
 }
 
-function rematchLobby() {
-  if (genreKing) {
+// The rules of the match on (or just off) the screen, for re-queues from its results.
+function currentMatchRules() {
+  return isQuickMatch() ? 'quick' : 'classic';
+}
+
+function rematchLobby(mode = G.mode === 'seek' ? 'seek' : 'hide') {
+  const rules = currentMatchRules();
+  // Quick matches stay on Meadowbrook, so the map vote only applies to Classic rematches.
+  if (genreKing && rules !== 'quick') {
     const voted = genreKing.getWinningVotedMap(activeMapId);
     if (voted && MAP_REGISTRY[voted] && voted !== activeMapId) {
       selectMap(voted, { allowGuest: true, fromPartySync: true });
     }
   }
-  enterMatchQueue(G.mode === 'seek' ? 'seek' : 'hide', { rematch: true, skipTutorialCheck: true });
+  enterMatchQueue(mode, { rematch: true, skipTutorialCheck: true, rules });
+}
+
+// ⚡ Quick results → Rematch · swap sides. A solo (AI) match restarts at once on the same roster, bots and map with
+// the sides swapped — no queue, no VS intro. A match with other humans in it uses the Rematch Lobby for now.
+function quickRematch() {
+  if (analytics) analytics.track('rematch_tap', { variant: 'quick', kind: 'swap' });
+  const prev = matchFlow && matchFlow.getActiveRoster ? matchFlow.getActiveRoster() : null;
+  const swapMode = G.mode === 'seek' ? 'hide' : 'seek';
+  if (!READY || !prev || !isQuickMatch() || (prev.humanCount || 1) >= 2) {
+    rematchLobby(swapMode);
+    return;
+  }
+  startQuickSoloRematch(prev);
+}
+
+function startQuickSoloRematch(prev) {
+  const next = swapRosterSides(prev);
+  next.roundNumber = 1;
+  next.roomId = `rematch_${Date.now().toString(36)}`;
+  clearTimeout(endRoundTO);
+  clearTimeout(vsIntroTimer);
+  clearInterval(vsTickInterval);
+  try { endCinematic.stop(false); } catch (_) { /* not playing */ }
+  if (matchFlow) matchFlow.cancelHalftime();
+  MP.adoptSoloRoster(next);
+  setActiveRules(next.rules);
+  next._seriesStarted = true;
+  if (progression) progression.resetMatchSessionCounter();
+  if (matchFlow) matchFlow.startSeries(next);
+  const mode = (next.seekers || []).some((sl) => sl.actorId === next.localActorId) ? 'seek' : 'hide';
+  if (analytics) {
+    analytics.matchStart({ mode, map: activeMapId, online: false, humans: 1, transport: MP.transportTier(), queueSec: 0, variant: rulesVariant() });
+  }
+  G.mode = mode;
+  launchRosterMatch(next);
 }
 
 MP = createMultiplayerManager({
@@ -5290,6 +5352,7 @@ MP = createMultiplayerManager({
   getSelectedSpirit: () => selectedSpirit,
   getEquippedHat: () => (progression ? progression.getEquipped('hat') : 'none'),
   getActiveElemGun: () => (progression ? progression.getActiveElemGun() : 'water'),
+  getPreferredRules: () => preferredRules(),
   onQueueMapResolved: (roomMapId, roomWorldTitle) => {
     if (roomMapId && MAP_REGISTRY[roomMapId] && activeMapId !== roomMapId) {
       selectMap(roomMapId, { allowGuest: true, fromPartySync: true });
@@ -5353,6 +5416,8 @@ MP = createMultiplayerManager({
   },
   onQueueTick: (snap) => renderQueueScreen(snap),
   onMatchLocked: (roster) => {
+    // The roster's rules (set by whoever composed it) win over this client's own lobby preference.
+    setActiveRules(roster?.rules);
     if (mobileLobby) mobileLobby.closePartyModal();
     if (roster?.mapId && MAP_REGISTRY[roster.mapId] && activeMapId !== roster.mapId) {
       selectMap(roster.mapId, { allowGuest: true, fromPartySync: true });
@@ -5745,6 +5810,11 @@ matchFlow = createMatchFlowManager({
   getBestHighlightSummary: () => (viralHighlights ? viralHighlights.getBestHighlightSummary() : null),
   shareHighlight: (opts) => (viralHighlights ? viralHighlights.shareHighlight(opts) : null),
   awardTokens: (reason, tok, txt, xp) => (progression && !G.isTutorial ? progression.awardTokens(reason, tok, txt, xp) : null),
+  getQuickXpLine: () => {
+    if (!progression || !progression.getMatchSessionGains) return '';
+    const g = progression.getMatchSessionGains();
+    return `+${g.xp} XP · +${g.tokens} 🪙 · Lv ${progression.getLevel()}`;
+  },
   onSeriesFinished: (outcome) => {
     if (hueLayer && !G.isTutorial) hueLayer.recordSeriesResult(outcome);
     return progression && !G.isTutorial ? progression.recordSeriesOutcome(outcome) : null;
@@ -6093,6 +6163,7 @@ function startTutorialRound(mode = 'hide') {
   clearTimeout(vsIntroTimer);
   clearInterval(vsTickInterval);
   if (MP) MP.leaveSession();
+  setActiveRules('classic'); // the dojo teaches the Classic systems
   if (activeMapId !== 'tutorial' && MAP_REGISTRY.tutorial) {
     selectMap('tutorial', { allowGuest: true });
   }
@@ -6309,6 +6380,8 @@ seekerSkyDrop = createSeekerSkyDropManager({
   findSafeSpawn,
   clamp,
   lerp,
+  // Quick hide prep: the bots' drop lands when the solo early start releases them (null = follow the prep clock).
+  getPrepLeft: () => (isQuickMatch() && G.phase === 'hide' ? Math.min(G.t, G.quickLandIn ?? G.t) : null),
 });
 
 // Wire Title Screen Gamertag Input & Randomizer Dice
@@ -6368,12 +6441,32 @@ function pickSectorHiderStart(idx, avoidPos, placed) {
   return findSafeSpawn(best.x, best.z, 0.50, placed, 1.8);
 }
 
+// ⚡ Quick solo early start: once the human hider has been disguised and still for stillToStartSec (and prepMinSec of
+// prep has passed), the seekers land now rather than making a hidden player wait out the full prep. G.quickLandIn is
+// when they land if the player keeps still; the "Seekers land in 3…" countdown and the HUD timer show it, and moving
+// pushes it back. Live rooms keep the fixed prep: every client must release the seekers at the same moment.
+function updateQuickEarlyStart(dt) {
+  const u = G.player?.userData;
+  const solo = !(MP && MP.isLiveSession());
+  const still = Boolean(solo && u && !G.spectating && (u.propId || u.specialMode) && !G.moving && (u.spd || 0) < 0.45 && (u.jy || 0) < 0.05);
+  G.quickStillT = still ? (G.quickStillT || 0) + dt : 0;
+  if (!still) {
+    G.quickLandIn = G.t;
+    return;
+  }
+  const prepElapsed = (G.prepDuration || QUICK_RULES.prepMaxSec) - G.t;
+  const earlyIn = Math.max(QUICK_RULES.prepMinSec - prepElapsed, QUICK_RULES.stillToStartSec - G.quickStillT);
+  if (earlyIn <= 0) G.t = 0;
+  G.quickLandIn = Math.max(0, Math.min(G.t, earlyIn));
+}
+
 function startHide(roster = null) {
   if (!READY) return;
   flushPendingBVH();
   if (!roster || !roster.hiders) {
     roster = MP.buildInstantLocalRoster('hide', activeMapId, selectedSpirit, progression ? progression.getActiveElemGun() : 'water');
   }
+  setActiveRules(roster.rules);
   if (!roster._seriesStarted && !roster._isSwappedRound2) {
     roster._seriesStarted = true;
     if (progression) progression.resetMatchSessionCounter();
@@ -6388,6 +6481,7 @@ function startHide(roster = null) {
   const prepT = roster.prepSeconds || ROUND.hide;
   G.huntDuration = roster.huntSeconds || ROUND.survive;
   Object.assign(G, {
+    prepDuration: prepT, quickStillT: 0, quickLandIn: prepT,
     mode: 'hide', phase: 'hide', t: prepT, found: 0, wrong: 0,
     over: false, yaw: Math.PI, pitch: -0.25, transformCd: 0, locked: false,
     stillT: 0, stillWarned: false, boldSec: 0, specialLockT: 0,
@@ -6500,7 +6594,13 @@ function startHide(roster = null) {
     });
   }
   pushFeed('🎭', '<b>5v5 Hide</b> · Your spirit squad is scrambling to hide!', 'ally');
-  hint(ACTIVE_MAP && ACTIVE_MAP.hideIntroHint ? ACTIVE_MAP.hideIntroHint : '5v5 Hide! Morph into a prop, jump onto furniture, or slip indoors 🎭', 3800);
+  if (isQuickMatch()) {
+    hint(liveNet
+      ? `⚡ Quick round! Morph into a prop — seekers land in ${Math.round(prepT)}s 🎭`
+      : '⚡ Quick round! Morph into a prop and hold still — seekers land sooner once you are hidden 🎭', 3800);
+  } else {
+    hint(ACTIVE_MAP && ACTIVE_MAP.hideIntroHint ? ACTIVE_MAP.hideIntroHint : '5v5 Hide! Morph into a prop, jump onto furniture, or slip indoors 🎭', 3800);
+  }
 }
 
 function startSeek(roster = null) {
@@ -6509,6 +6609,7 @@ function startSeek(roster = null) {
   if (!roster || !roster.seekers) {
     roster = MP.buildInstantLocalRoster('seek', activeMapId, selectedSpirit, progression ? progression.getActiveElemGun() : 'water');
   }
+  setActiveRules(roster.rules);
   if (!roster._seriesStarted && !roster._isSwappedRound2) {
     roster._seriesStarted = true;
     if (progression) progression.resetMatchSessionCounter();
@@ -6522,6 +6623,7 @@ function startSeek(roster = null) {
   const prepT = roster.prepSeconds || ROUND.seekReady;
   G.huntDuration = roster.huntSeconds || ROUND.seek;
   Object.assign(G, {
+    prepDuration: prepT, quickStillT: 0, quickLandIn: prepT,
     mode: 'seek', phase: 'ready', t: prepT,
     shotsFired: 0, firing: false, fireCd: 0, found: 0, wrong: 0,
     over: false, yaw: Math.PI, pitch: -0.08, stillT: 0, boldSec: 0,
@@ -6733,11 +6835,20 @@ function hudToggle(key, el, cls, on) {
 
 function updateHud() {
   const timerEl = hudEl('timer', () => $('timer'));
+  // Quick hide prep: the timer shows when the seekers land, solo early start included.
+  const quickPrep = G.phase === 'hide' && !G.over && !G.isTutorial && isQuickMatch();
+  const shownT = quickPrep ? Math.min(G.t, G.quickLandIn ?? G.t) : G.t;
   if (G.isTutorial) {
     hudSetText('timerTxt', timerEl, tutorial ? tutorial.getStepProgressBadge() : '1/8');
   } else {
-    const t = Math.max(0, Math.ceil(G.t));
+    const t = Math.max(0, Math.ceil(shownT));
     hudSetText('timerTxt', timerEl, String(t >= 60 ? `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}` : t));
+  }
+  const qcd = hudEl('quickCountdown', () => $('quickCountdown'));
+  if (qcd) {
+    const showCd = quickPrep && shownT > 0 && shownT <= QUICK_COUNTDOWN_SEC;
+    hudToggle('qcdHid', qcd, 'hidden', !showCd);
+    if (showCd) hudSetText('qcdTxt', qcd, `Seekers land in ${Math.ceil(shownT)}…`);
   }
   const vig = hudEl('vig', () => document.querySelector('.vignette'));
   if (vig) hudToggle('vigBlind', vig, 'blindfold', false);
@@ -6754,7 +6865,7 @@ function updateHud() {
   hudSetText('phaseTxt', ph, phStr);
 
   const phaseBox = hudEl('phaseBox', () => document.querySelector('.phase'));
-  hudToggle('phaseUrg', phaseBox, 'urgent', !G.isTutorial && G.t < 6 && G.phase !== 'ready');
+  hudToggle('phaseUrg', phaseBox, 'urgent', !G.isTutorial && shownT < 6 && G.phase !== 'ready');
 
   const hAlive = aliveHidersList().length;
   const sCount = (G.allSeekers || []).length || TEAM_SIZE;
@@ -6891,8 +7002,9 @@ function endRound(win, title, sub, emoji, fromNet = false) {
         if (res && res.seriesOver) {
           const st = matchFlow.getSeriesState ? matchFlow.getSeriesState() : {};
           analytics.matchEnd({
-            win: (st.yourSquadScore || 0) > (st.rivalSquadScore || 0),
-            draw: (st.yourSquadScore || 0) === (st.rivalSquadScore || 0),
+            // A Quick match is its one round: the round's winner wins it (there is no series score).
+            win: res.quick ? Boolean(res.won) : (st.yourSquadScore || 0) > (st.rivalSquadScore || 0),
+            draw: res.quick ? false : (st.yourSquadScore || 0) === (st.rivalSquadScore || 0),
             yourScore: st.yourSquadScore || 0,
             rivalScore: st.rivalSquadScore || 0,
           });
@@ -6934,8 +7046,13 @@ function endRound(win, title, sub, emoji, fromNet = false) {
             wantedStars: G._wantedStars || 0,
             propsMorphed: G._propsMorphedRound || 0,
           });
-          const unlockedMaps = MAP_ORDER.filter((m) => !progression || progression.isMapUnlocked(m));
-          genreKing.initMapVote(unlockedMaps, activeMapId, MAP_SHORT_TITLES);
+          if (res.quick) {
+            // Quick is Meadowbrook-only: no map vote (and no stale one from an earlier Classic match).
+            if ($('resultMapVote')) $('resultMapVote').classList.add('hidden');
+          } else {
+            const unlockedMaps = MAP_ORDER.filter((m) => !progression || progression.isMapUnlocked(m));
+            genreKing.initMapVote(unlockedMaps, activeMapId, MAP_SHORT_TITLES);
+          }
         }
         if (!G.isTutorial) maybePromptPlayReview(Boolean(win));
         if (MP) MP.leaveSession();
@@ -6953,6 +7070,11 @@ function endRound(win, title, sub, emoji, fromNet = false) {
   };
   endRoundTO = setTimeout(() => {
     if (G.phase !== 'end') return;
+    // Quick matches are one round: no end cinematic and no auto replay, straight to the results.
+    if (isQuickMatch() && !G.isTutorial) {
+      finishRoundFlow();
+      return;
+    }
     // Final round of a series: the victory / defeat cinematic plays now and hands over to the stats.
     // (The round's highlight clip is still made on demand from the stats screen's Watch/Share buttons.)
     const finale = (matchFlow && !G.isTutorial && matchFlow.peekSeriesOutcome) ? matchFlow.peekSeriesOutcome() : null;
@@ -8240,12 +8362,15 @@ $('btnFire').addEventListener('pointerdown', (e) => { e.stopPropagation(); sfx.u
 for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('btnFire').addEventListener(ev, () => { G.firing = false; });
 tap('btnHide', () => enterMatchQueue('hide'));
 tap('btnSeek', () => enterMatchQueue('seek'));
+// Re-queues from a results screen: the player has just finished a match, so never send them to the dojo (P-4),
+// and keep the rules of the match they just played.
+const afterMatchQueueOpts = () => ({ skipTutorialCheck: true, rules: currentMatchRules() });
 tap('btnAgain', () => {
   if (analytics) {
     analytics.track('play_again', { mode: G.mode || 'hide', map: activeMapId });
     analytics.track('rematch_tap', { variant: rulesVariant(), kind: 'again' });
   }
-  enterMatchQueue(G.mode === 'seek' ? 'seek' : 'hide');
+  enterMatchQueue(G.mode === 'seek' ? 'seek' : 'hide', afterMatchQueueOpts());
 });
 if ($('btnRematch')) tap('btnRematch', () => {
   if (analytics) {
@@ -8254,7 +8379,7 @@ if ($('btnRematch')) tap('btnRematch', () => {
   }
   rematchLobby();
 });
-tap('btnSwitch', () => { if (analytics) analytics.track('switch_side', { nextMode: G.mode === 'hide' ? 'seek' : 'hide' }); enterMatchQueue(G.mode === 'hide' ? 'seek' : 'hide'); });
+tap('btnSwitch', () => { if (analytics) analytics.track('switch_side', { nextMode: G.mode === 'hide' ? 'seek' : 'hide' }); enterMatchQueue(G.mode === 'hide' ? 'seek' : 'hide', afterMatchQueueOpts()); });
 if ($('btnNextMap')) tap('btnNextMap', () => {
   const mode = G.mode || 'hide';
   const unlockedMaps = MAP_ORDER.filter((m) => !progression || progression.isMapUnlocked(m));
@@ -8263,7 +8388,15 @@ if ($('btnNextMap')) tap('btnNextMap', () => {
   const nxt = pool[(curIdx + 1) % pool.length];
   if (analytics) analytics.track('next_map_click', { map: nxt });
   selectMap(nxt);
-  enterMatchQueue(mode === 'seek' ? 'seek' : 'hide');
+  enterMatchQueue(mode === 'seek' ? 'seek' : 'hide', afterMatchQueueOpts());
+});
+if ($('btnQuickRematch')) tap('btnQuickRematch', quickRematch);
+if ($('btnQuickDetails')) tap('btnQuickDetails', () => {
+  const res = $('result');
+  if (!res) return;
+  const open = res.classList.toggle('details-open');
+  $('btnQuickDetails').setAttribute('aria-expanded', open ? 'true' : 'false');
+  $('btnQuickDetails').textContent = open ? 'Details ▴' : 'Details ▾';
 });
 if ($('btnCancelQueue')) tap('btnCancelQueue', () => { if (analytics) analytics.track('queue_cancel', { map: activeMapId }); toMenu(); });
 if ($('webPlayStoreCta')) $('webPlayStoreCta').addEventListener('click', () => { if (analytics) { analytics.track('store_cta_click', { target: 'google_play' }); analytics.flush({ keepalive: true }); } });
@@ -8331,6 +8464,7 @@ function toMenu() {
   aimRing.visible = false; chipKey = ''; $('chips').innerHTML = '';
   if (document.pointerLockElement) document.exitPointerLock();
   clearRound(); G.phase = 'menu'; G.mode = null; audio.music('menu'); gun.visible = false;
+  setActiveRules('classic');
   if (restoreMapFromTut) selectMap(restoreMapFromTut);
   $('hud').classList.add('hidden');
   $('result').classList.remove('on');
@@ -8748,6 +8882,7 @@ function stepFrame(dt, now) {
         }
       }
       if (G.mode === 'hide') {
+        if (G.phase === 'hide' && isQuickMatch()) updateQuickEarlyStart(dt);
         if (G.phase === 'hide' && G.t <= 0) {
           if (seekerSkyDrop && seekerSkyDrop.isBotDropActive && seekerSkyDrop.isBotDropActive()) {
             seekerSkyDrop.finishBotOnlySkyDrop();
@@ -9525,7 +9660,32 @@ function loop(rawNow) {
   }
 }
 requestAnimationFrame(loop);
+// ⚡ Quick 30s toggle on the desktop lobby (the mobile lobby renders its own chip from the same preference).
+function syncDesktopQuickToggle() {
+  const on = isQuickPreferred();
+  const chip = $('btnQuickToggle');
+  if (chip) {
+    chip.classList.toggle('is-on', on);
+    chip.setAttribute('aria-checked', on ? 'true' : 'false');
+    const st = chip.querySelector('.qt-state');
+    if (st) st.textContent = on ? 'ON' : 'OFF';
+  }
+  const subs = { btnHide: 'Morph, paint & vanish', btnSeek: 'Hunt & soak the fakes' };
+  for (const [id, classicSub] of Object.entries(subs)) {
+    const sub = document.querySelector(`#${id} .m-txt small`);
+    if (sub) sub.textContent = on ? 'Quick 30-second round' : classicSub;
+  }
+}
+if ($('btnQuickToggle')) tap('btnQuickToggle', () => setQuickPreferred(!isQuickPreferred()));
+onQuickPreferenceChange(() => {
+  syncDesktopQuickToggle();
+  if (tutorial) tutorial.syncLobbyBadges();
+  if (analytics) analytics.track('quick_toggle', { on: isQuickPreferred() });
+});
+syncDesktopQuickToggle();
+
 window.__hs = {
+  quick: { isQuick: isQuickPreferred, isQuickMatch, rules: QUICK_RULES, setQuickPreferred },
   get cloudSave() { return cloudSave; },
   get analytics() { return analytics; },
   G, AI, MP, TEAM_SIZE, spots, startHide, startSeek, startTutorialRound, spawnTutorialDummy, clearTutorialDummies,

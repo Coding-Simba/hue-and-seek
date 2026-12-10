@@ -581,6 +581,7 @@ export function createSeekerSkyDropManager(env = {}) {
   // Bot-Only Sky-Drop State (Hide Mode: 5 AI Seekers parachute into spread-out sectors)
   let botDropActive = false;
   let botDropPrepDuration = 20;
+  let botDropLeft = Infinity; // seconds until touchdown as the glide shows it (see updateBotOnlySkyDrop)
   let botDropMapRadius = 40;
   let botDropSlots = [];
 
@@ -1070,6 +1071,7 @@ export function createSeekerSkyDropManager(env = {}) {
     if (!botSeekers.length) return;
 
     botDropPrepDuration = Math.max(1, Number(prepDuration) || 20);
+    botDropLeft = botDropPrepDuration;
     botDropMapRadius = Math.max(16, Number(mapRadius) || 40);
     elapsedSec = 0;
     botDropActive = true;
@@ -1202,10 +1204,19 @@ export function createSeekerSkyDropManager(env = {}) {
       return;
     }
 
+    // Seconds until touchdown: the prep clock, unless the host game brings the landing forward (Quick's solo early
+    // start, env.getPrepLeft). Then the glide speeds up smoothly (≤ 2.5× real time) to land on time, and never
+    // climbs back up if the landing is pushed back again.
+    let left = G.t;
+    const earlyLeft = typeof env.getPrepLeft === 'function' ? env.getPrepLeft() : null;
+    if (typeof earlyLeft === 'number') {
+      botDropLeft = Math.min(botDropLeft, Math.max(earlyLeft, botDropLeft - safeDt * 2.5));
+      left = botDropLeft;
+    }
     const glideDuration = Math.min(12.5, botDropPrepDuration);
-    const dropProg = G.t >= glideDuration
+    const dropProg = left >= glideDuration
       ? 0
-      : clamp((glideDuration - G.t) / glideDuration, 0, 1);
+      : clamp((glideDuration - left) / glideDuration, 0, 1);
     const altFactor = computeAltFactor(dropProg);
     const flareU = clamp((dropProg - 0.85) / 0.15, 0, 1);
     const uprightSettle = 1 - smoothstep01((dropProg - 0.91) / 0.09);
