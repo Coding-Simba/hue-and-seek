@@ -1,5 +1,6 @@
 const { chromium } = require('playwright');
-const PROXY = { server: 'http://127.0.0.1:38719', bypass: 'localhost,127.0.0.1' };
+// Use the environment's HTTPS proxy when present (local files on 127.0.0.1 always bypass it).
+const PROXY = process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: 'localhost,127.0.0.1' } : undefined;
 async function launch() {
   return chromium.launch({ args: ['--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--autoplay-policy=no-user-gesture-required'], proxy: PROXY });
 }
