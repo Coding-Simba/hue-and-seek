@@ -1,0 +1,868 @@
+diff --git a/ai_brains.js b/ai_brains.js
+index 3411be2..4be710c 100644
+--- a/ai_brains.js
++++ b/ai_brains.js
+@@ -22,10 +22,24 @@
+  *    recovery, and real-movement progress watchdogs on every state.
+  */
+ 
+-import { HUE_RULES, paintSuspicionBoost } from './hue_layer.js?v=5';
++import { HUE_RULES, paintSuspicionBoost } from './hue_layer.js?v=6';
++import { isQuickMatch, QUICK_RULES } from './quick_mode.js?v=2';
+ 
+ export const TEAM_SIZE = 5;
+ 
++// The human hider's HP regeneration (main.js update loop, no perk): 14 HP/s once 4.5 s have passed since the last hit.
++export const HUMAN_REGEN_DELAY_MS = 4500;
++export const HUMAN_REGEN_PER_SEC = 14;
++
++// ⚡ Quick bot seekers play by the human's rule: no free probe sprays. They study a suspect prop for this long and
++// fire only once their suspicion says it is a hider (and a spray that hits a real prop costs the clock, main.js).
++const QUICK_STUDY_SEC = 1.2;
++// A giggle stays in a seeker's memory this long; a still prop within this distance of where it came from draws
++// QUICK_GIGGLE_SUS extra suspicion per second (scaled by distance, focus and bot skill like every other tell).
++const QUICK_GIGGLE_MEMORY_MS = 9000;
++const QUICK_GIGGLE_MATCH_M = 3.0;
++const QUICK_GIGGLE_SUS = 0.55;
++
+ function escHtml(s) {
+   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+ }
+@@ -345,6 +359,8 @@ export function createAIManager(env) {
+    * is decided in its final stretch, not wiped in the first minute — on every map, big or small.
+    */
+   function paceGovernor() {
++    // ⚡ Quick: no rubber-banding — 30 s rounds are decided by the 3-of-5 rule alone.
++    if (isQuickMatch()) return 1;
+     const G = env.G;
+     const hunt = Math.max(1, Number(G.huntDuration) || 110);
+     const elapsed = clamp(hunt - (Number(G.t) || 0), 0, hunt);
+@@ -355,6 +371,41 @@ export function createAIManager(env) {
+     return soaked > expected + 0.35 ? 0.25 : 1;
+   }
+ 
++  // Where hiding spots, AI goals and special spots may be used: the whole map, or only the ⚡ Quick plaza arena
++  // (main.js decides through env.isInPlayArea; nothing outside it may be picked, so no bot paths into the boundary).
++  function inPlayArea(x, z, y) {
++    return !env.isInPlayArea || env.isInPlayArea(x, z, y);
++  }
++
++  // ⚡ Quick: what gave each hider away, per seeker (suspicion gained per tell), for the "You were spotted: …" line.
++  function noteSuspicionTerm(ai, h, term, amount) {
++    if (!(amount > 0)) return;
++    if (!ai.susWhy) ai.susWhy = new Map();
++    let rec = ai.susWhy.get(h);
++    if (!rec) { rec = {}; ai.susWhy.set(h, rec); }
++    rec[term] = (rec[term] || 0) + amount;
++  }
++
++  // The dominant tell behind a soak: the shooter's own reading first, else every bot seeker's combined ('' if none).
++  function getSpottedReason(h, shooter = null) {
++    const dominant = (recs) => {
++      const tot = {};
++      for (const rec of recs) {
++        if (!rec) continue;
++        for (const k of Object.keys(rec)) tot[k] = (tot[k] || 0) + rec[k];
++      }
++      let best = '', bestW = 0;
++      for (const k of Object.keys(tot)) if (tot[k] > bestW) { bestW = tot[k]; best = k; }
++      return best;
++    };
++    const own = shooter?.userData?.ai?.susWhy?.get(h);
++    if (own) {
++      const r = dominant([own]);
++      if (r) return r;
++    }
++    return dominant((env.G.allSeekers || []).map((sk) => sk?.userData?.ai?.susWhy?.get(h)));
++  }
++
+   function nearestWellFor(ch) {
+     const wells = env.getWells ? env.getWells() : [];
+     let best = null, bd = Infinity;
+@@ -1005,8 +1056,8 @@ export function createAIManager(env) {
+         rot: rand(0, Math.PI * 2),
+       });
+     }
+-    TEAM_INTEL.perchCache = perches;
+-    return perches;
++    TEAM_INTEL.perchCache = perches.filter((pc) => inPlayArea(pc.x, pc.z, pc.y));
++    return TEAM_INTEL.perchCache;
+   }
+ 
+   // Builds and caches a rich per-map 3D exploration node graph covering:
+@@ -1281,8 +1332,8 @@ export function createAIManager(env) {
+ 
+     TEAM_INTEL.navGraphMapId = mapId;
+     TEAM_INTEL.navGraphSig = sig;
+-    TEAM_INTEL.navGraphNodes = nodes;
+-    return nodes;
++    TEAM_INTEL.navGraphNodes = nodes.filter((n) => inPlayArea(n.pos.x, n.pos.z, n.pos.y));
++    return TEAM_INTEL.navGraphNodes;
+   }
+ 
+   // Discovers snug behind-house / rear-eave / side-alley hiding tucks (0.9m..1.6m from walls, occluded from plaza)
+@@ -1419,8 +1470,8 @@ export function createAIManager(env) {
+     }
+ 
+     TEAM_INTEL.backyardHideMapId = mapId;
+-    TEAM_INTEL.backyardHideSpots = spots;
+-    return spots;
++    TEAM_INTEL.backyardHideSpots = spots.filter((bs) => inPlayArea(bs.x, bs.z, bs.y));
++    return TEAM_INTEL.backyardHideSpots;
+   }
+ 
+   // --------------------------------------------------------------------------
+@@ -1529,6 +1580,7 @@ export function createAIManager(env) {
+         const tz = sp.triggerZ ?? sp.z;
+         if (isBlacklistedSpot(tx, tz)) continue;
+         const ty = sp.triggerY ?? sp.groundY ?? sp.y ?? env.groundHeightAt(tx, tz);
++        if (!inPlayArea(tx, tz, ty)) continue;
+         const safety = approxSeekerSafety(tx, tz);
+         let score = 7.2 + safety - peerPenalty(tx, tz) + rand(0, 1.8);
+         if (ai.style === 'special') score += 4.5;
+@@ -1576,6 +1628,7 @@ export function createAIManager(env) {
+       if (!KIT.props[sl.id]) continue;
+       if (isBlacklistedSpot(sl.x, sl.z)) continue;
+       const sy = typeof sl.y === 'number' ? sl.y : env.groundHeightAt(sl.x, sl.z);
++      if (!inPlayArea(sl.x, sl.z, sy)) continue;
+       const safety = approxSeekerSafety(sl.x, sy);
+       const inRoom = env.ENTER.length ? env.whereIs(sl.x, sl.z, sy) : null;
+       const dMe = Math.hypot(sl.x - h.position.x, sl.z - h.position.z);
+@@ -1627,6 +1680,7 @@ export function createAIManager(env) {
+       if (!isWalkableSafe(tx, tz, refY, (pd.radius || 0.45) * 0.85)) continue;
+       const ty = env.groundHeightAt(tx, tz, refY);
+       if (Math.abs(ty - refY) > 0.45) continue;
++      if (!inPlayArea(tx, tz, ty)) continue;
+       const safety = approxSeekerSafety(tx, tz);
+       const dMe = Math.hypot(tx - h.position.x, tz - h.position.z);
+       let score = 5.4 + safety - peerPenalty(tx, tz) - (emergency ? dMe * 0.4 : dMe * 0.05) + rand(0, 1.4);
+@@ -1723,6 +1777,7 @@ export function createAIManager(env) {
+     for (const c of candidates) {
+       const dMe = Math.hypot(c.x - h.position.x, c.z - h.position.z);
+       if (dMe < 7.2 || dMe > 34) continue;
++      if (!inPlayArea(c.x, c.z, c.y)) continue;
+ 
+       const ux = (c.x - h.position.x) / dMe, uz = (c.z - h.position.z) / dMe;
+       const alignAway = ux * ax + uz * az;
+@@ -1782,7 +1837,8 @@ export function createAIManager(env) {
+     const frac = clamp(curHp / prevMax, 0.15, 1);
+     if (!env.disguise(h, propId)) return false;
+     const def = KIT.props[propId];
+-    ai.maxHp = def.hp || 180;
++    // ⚡ Quick: every hider has the same HP whatever it copies (and the same as the human's).
++    ai.maxHp = isQuickMatch() ? QUICK_RULES.uniformHiderHp : (def.hp || 180);
+     ai.hp = frac * ai.maxHp;
+     ai.transformCd = (env.G.phase === 'hide' || env.G.phase === 'ready') ? 0.25 : 2.5;
+     ai.poofAt = getNow();
+@@ -1815,8 +1871,8 @@ export function createAIManager(env) {
+       escapeReplanT: 0,
+       compromisedPropId: null,
+       unseenT: 0,
+-      hp: 180,
+-      maxHp: 180,
++      hp: isQuickMatch() ? QUICK_RULES.uniformHiderHp : 180,
++      maxHp: isQuickMatch() ? QUICK_RULES.uniformHiderHp : 180,
+       lastHitAt: -1e9,
+       transformCd: 0,
+       stillT: rand(0, 5),
+@@ -1929,9 +1985,11 @@ export function createAIManager(env) {
+     const now = getNow();
+     ai.transformCd = Math.max(0, (ai.transformCd || 0) - dt);
+ 
+-    // Fair HP regeneration when out of the line of fire for 3.0s (identical to human player!)
+-    if (ai.hp < ai.maxHp && now - ai.lastHitAt > 3000) {
+-      ai.hp = Math.min(ai.maxHp, ai.hp + 18 * dt);
++    // Fair HP regeneration when out of the line of fire for 3.0s. ⚡ Quick uses exactly the human's rule
++    // (HUMAN_REGEN_*), so bot and human hiders soak up the same spray.
++    const quickRegen = isQuickMatch();
++    if (ai.hp < ai.maxHp && now - ai.lastHitAt > (quickRegen ? HUMAN_REGEN_DELAY_MS : 3000)) {
++      ai.hp = Math.min(ai.maxHp, ai.hp + (quickRegen ? HUMAN_REGEN_PER_SEC : 18) * dt);
+     }
+ 
+     const hc = env.centerOf(h);
+@@ -2189,8 +2247,9 @@ export function createAIManager(env) {
+       ai.stillT = (ai.stillT || 0) + dt;
+ 
+       // The same forced "spirit giggle" rhythm human hiders live with (every 35s), wherever the seekers are.
++      // ⚡ Quick has no rhythm: every hider giggles once at 0:10 instead (hider_tricks).
+       ai.giggleT = (ai.giggleT ?? rand(14, 34)) - dt;
+-      if (ai.giggleT <= 0) {
++      if (ai.giggleT <= 0 && !isQuickMatch()) {
+         ai.giggleT = 35.0;
+         env.ripple(h.position, 1.3);
+         emitSoundCue(h.position, 17.5, 'chime', h);
+@@ -2936,6 +2995,9 @@ export function createAIManager(env) {
+     let maxPlayerSus = 0;
+     let highestTarget = null, highestSus = 0, canSeeTarget = false;
+     const paceGov = paceGovernor();
++    const quick = isQuickMatch();
++    // Bots get their eye in over the opening seconds of the hunt (disguise reading 30% -> 100%).
++    const warmupSec = quick ? QUICK_RULES.botWarmupSec : 25;
+ 
+     const allHList = env.G.allHiders || [];
+     for (let hIdx = 0; hIdx < allHList.length; hIdx++) {
+@@ -2995,6 +3057,8 @@ export function createAIManager(env) {
+       const justRotated = h === env.G.player && (env.G.rotatedT || 0) > 0;
+ 
+       let rate = 0;
++      let term = '';      // which tell is drawing this seeker's eye (⚡ Quick reports it as the "spotted" reason)
++      let gigRate = 0;    // ⚡ Quick: extra attention on a prop where this seeker just heard a giggle
+       const kitRef = env.getKit ? env.getKit() : null;
+       const isAnimalDisguise = !!(hu.propId && kitRef?.props?.[hu.propId]?.isAnimal);
+       if (canSee) {
+@@ -3002,9 +3066,12 @@ export function createAIManager(env) {
+         const focus = dist < 9.5 ? 1.55 : 1.0;
+         if (!hu.propId && !hu.specialMode) {
+           rate = 4.2 * (0.4 + close);
++          term = 'undisguised';
+         } else if (justPoofed) {
+           rate = 99;
++          term = 'moved in view';
+         } else if (isAnimalDisguise && (isMoving || isJumping)) {
++          term = 'moved in view';
+           const canFlyBird = !!kitRef?.props?.[hu.propId]?.canFly;
+           const animalSprinting = (hu.spd || 0) > 4.65;
+           const animalIndoors = !!(env.ENTER.length && env.whereIs(h.position.x, h.position.z, hu.groundY || 0));
+@@ -3015,8 +3082,10 @@ export function createAIManager(env) {
+           else rate = (hasHerdNearby ? 0.075 : 0.21) * (0.35 + close) * focus;
+         } else if (isMoving || isJumping) {
+           rate = (isJumping ? 3.8 : 2.35) * (0.35 + close) * focus;
++          term = 'moved in view';
+         } else if (hu.specialMode === 'tub' || hu.specialMode === 'hook' || hu.specialMode === 'custom_spot') {
+           rate = (justRotated ? 0.65 : 0.015) * close * focus;
++          term = justRotated ? 'moved in view' : 'odd spot';
+         } else {
+           const natural = env.SLOTS.some((q) =>
+             q.id === hu.propId &&
+@@ -3025,11 +3094,15 @@ export function createAIManager(env) {
+           );
+           const hasTwin = env.realProps.some((r) => r.id === hu.propId && r.pos.distanceTo(h.position) < (isAnimalDisguise ? 9.5 : 4.2));
+           let odd = natural ? 0.018 : hasTwin ? (isAnimalDisguise ? 0.035 : 0.13) : (isAnimalDisguise ? 0.18 : 0.38);
++          const placeOdd = odd;
++          term = (natural || hasTwin) ? 'odd spot' : 'no twin nearby';
+ 
+           const hy = (hu.groundY || 0) + (hu.specialY || 0);
+           const cell = cellSignature(h.position.x, hy, h.position.z);
+           if (!isAnimalDisguise && ai.memorizedCells.has(cell) && !ai.knownProps.has(propSignature(hu.propId, h.position.x, hy, h.position.z))) {
+             odd += ai.archetype === 'detective' ? 0.56 : 0.45;
++            // "That wasn't here before" outweighs the twin test.
++            if (odd - placeOdd > placeOdd) term = 'odd spot';
+           }
+ 
+           // Private fugitive prop knowledge ONLY (personally spotted or <=18m vocal callout — NO global telepathy!)
+@@ -3040,16 +3113,36 @@ export function createAIManager(env) {
+           // Faded paint gives a disguise away: the paler the prop, the faster it draws the eye.
+           odd += paintSuspicionBoost(hu.hue);
+           rate = (justRotated ? 0.9 : odd) * close * focus;
++          if (justRotated) term = 'moved in view';
++        }
++        // ⚡ Quick: a still prop right where this seeker heard a giggle a moment ago draws the eye, the way a
++        // player would sweep the spot the sound came from (no wallhack: only the heard position is used).
++        if (quick && (hu.propId || hu.specialMode) && !justPoofed && !isMoving && !isJumping) {
++          const hg = ai.heardGiggles ? ai.heardGiggles.get(h) : null;
++          if (hg && now - hg.t < QUICK_GIGGLE_MEMORY_MS && Math.hypot(hg.x - h.position.x, hg.z - h.position.z) < QUICK_GIGGLE_MATCH_M) {
++            gigRate = QUICK_GIGGLE_SUS * (0.35 + close) * focus;
++          }
+         }
++        const tellRate = rate;
++        rate += gigRate;
+         // Repainting in plain view is as obvious as moving.
+         if (hu.propId && (hu.hueBusyUntil || 0) > now) rate = Math.max(rate, 1.7 * (0.35 + close) * focus);
+         // Bot skill: gentle bots are slower to work out a disguise.
+         if ((hu.propId || hu.specialMode) && !justPoofed) rate *= dLerp(0.55, 1.15);
+         // Seekers need a little while to get their eye in: disguises are harder to read in the opening seconds of a hunt,
+         // so no squad gets wiped before the round has properly begun (matters most on the small maps).
+-        if ((hu.propId || hu.specialMode) && !justPoofed && !isMoving) rate *= clamp(0.3 + 0.7 * ((ai.huntElapsed || 0) / 25), 0.3, 1) * paceGov;
++        if ((hu.propId || hu.specialMode) && !justPoofed && !isMoving) rate *= clamp(0.3 + 0.7 * ((ai.huntElapsed || 0) / warmupSec), 0.3, 1) * paceGov;
+         rate *= (1 - steam * 0.78);
+         if (hu._windCloakUntil && now < hu._windCloakUntil) rate *= 0.15;
++        if (quick && rate > 0.014) {
++          // Credit the gain to its tells so a soak can say what gave the hider away.
++          const gained = Math.min(1.25, rate * dt);
++          const sum = tellRate + gigRate;
++          if (sum > 0) {
++            if (term) noteSuspicionTerm(ai, h, term, gained * (tellRate / sum));
++            if (gigRate > 0) noteSuspicionTerm(ai, h, 'giggle heard', gained * (gigRate / sum));
++          }
++        }
+       }
+ 
+       const prevSus = ai.susMap.get(h) || 0;
+@@ -3094,6 +3187,10 @@ export function createAIManager(env) {
+         const maxEarshot = ev.radius * (ai.earshotMul || 1) * steamMul;
+         const d = s.position.distanceTo(ev.pos);
+         if (d > maxEarshot) continue;
++        if (quick && ev.kind === 'giggle' && ev.sourceHider) {
++          if (!ai.heardGiggles) ai.heardGiggles = new Map();
++          ai.heardGiggles.set(ev.sourceHider, { x: ev.pos.x, z: ev.pos.z, t: ev.t });
++        }
+ 
+         if (!bestEv || ev.priority > bestEv.priority || (ev.priority === bestEv.priority && d < bestEvDist)) {
+           bestEv = ev;
+@@ -3483,7 +3580,7 @@ export function createAIManager(env) {
+             ai.sprayT += dt;
+             const approachStalled = checkProgressStalled(s, ai, dt, 1.5, 0.60);
+             if (ai.sprayT > 2.5 || approachStalled) {
+-              if (d < 6.2) seekerShootWater(s, cpCenter, null, 0.035);
++              if (d < 6.2 && !quick) seekerShootWater(s, cpCenter, null, 0.035);
+               ai.cand.done = true;
+             }
+           } else {
+@@ -3508,7 +3605,10 @@ export function createAIManager(env) {
+             }
+ 
+             ai.sprayT += dt;
+-            if (ai.sprayT > 0.16) {
++            if (quick) {
++              // ⚡ Quick: look, don't spray — perception above turns a real hider into a chase target.
++              if (ai.sprayT > QUICK_STUDY_SEC) ai.cand.done = true;
++            } else if (ai.sprayT > 0.16) {
+               ai.shootCd -= dt;
+               if (ai.shootCd <= 0) {
+                 ai.shootCd = 0.12;
+@@ -3665,5 +3765,6 @@ export function createAIManager(env) {
+     updateSeekerBot,
+     setDifficulty,
+     getDifficulty,
++    getSpottedReason,
+   };
+ }
+diff --git a/audio.js b/audio.js
+index 91c9eb3..0264aa8 100644
+--- a/audio.js
++++ b/audio.js
+@@ -333,8 +333,11 @@ function emitHeartbeatPulse(intensity01, bpm, inlineCb = null) {
+ }
+ 
+ // ------------------------------------------------------------------ scheduler
++// Fever Time (final 25 s music + sting) can be switched off for a match (⚡ Quick has one 8 s sting instead).
++let feverEnabled = true;
++function setFeverEnabled(on) { feverEnabled = !!on; }
+ function isFeverTime() {
+-  return Boolean((S.mode === 'seek' || S.mode === 'survive') && S.timeLeft > 0 && S.timeLeft <= 25);
++  return Boolean(feverEnabled && (S.mode === 'seek' || S.mode === 'survive') && S.timeLeft > 0 && S.timeLeft <= 25);
+ }
+ function stepDur() {
+   const m = S.mode, T = S.threatS;
+@@ -932,7 +935,7 @@ function setTimeLeft(s) {
+   if (S.mode === 'seek' || S.mode === 'survive') {
+     if (numS > 25.5) {
+       S.feverTriggered = false;
+-    } else if (numS > 0 && numS <= 25 && !S.feverTriggered) {
++    } else if (feverEnabled && numS > 0 && numS <= 25 && !S.feverTriggered) {
+       // Crossed into Final 25s Fever Time!
+       if (prev > 25 || S.prevSeekTimeLeft > 25 || prev < 0) {
+         S.feverTriggered = true;
+@@ -980,7 +983,7 @@ export const audio = {
+   unlock, music, setThreat, setTimeLeft, setListener, toggleMute, setMuted, isMuted: () => muted, meter,
+   getMediaStream,
+   setProximityDanger, heartbeatLubDub, setHeartbeatCallback: (fn) => { directHeartbeatCb = typeof fn === 'function' ? fn : null; },
+-  isFeverTime, feverSting, feverWhistleRing, tick,
++  isFeverTime, setFeverEnabled, feverSting, feverWhistleRing, tick,
+   get onHeartbeatPulse() { return registerHeartbeatPulse; },
+   set onHeartbeatPulse(fn) { directHeartbeatCb = typeof fn === 'function' ? fn : null; },
+   getContext: () => { if (!ac) unlock(); else if (!muted && ac.state === 'suspended' && !document.hidden) ac.resume().catch(() => {}); return ac; },
+diff --git a/elemental_guns.js b/elemental_guns.js
+index 8777864..a0d8f35 100644
+--- a/elemental_guns.js
++++ b/elemental_guns.js
+@@ -11,6 +11,8 @@
+  *                                         + Hider gust knockback + 4s swirling leaf whirlwinds
+  * ============================================================================ */
+ 
++import { isQuickMatch } from './quick_mode.js?v=2';
++
+ export const ELEMENTAL_GUN_IDS = ['water', 'fire', 'snow', 'earth', 'air'];
+ 
+ export const PERSIST_DURATION = 4.0;
+@@ -1792,7 +1794,8 @@ export function createElementalGunsManager(env = {}) {
+ 
+     syncHudPill(changed && !opts.silent);
+ 
+-    if (changed || opts.notify) {
++    // ⚡ Quick forces the water blaster for the match only: never save it as the player's equipped gun.
++    if ((changed || opts.notify) && !isQuickMatch()) {
+       const prog = env.progression || (typeof env.getProgression === 'function' ? env.getProgression() : null);
+       if (prog && typeof prog.setEquippedElemGun === 'function') {
+         prog.setEquippedElemGun(targetId);
+@@ -1817,6 +1820,10 @@ export function createElementalGunsManager(env = {}) {
+   }
+ 
+   function cycleElement(step = 1, opts = {}) {
++    if (isQuickMatch()) {
++      if (!opts.silent && typeof env.hint === 'function') env.hint('💦 Quick rounds are water-blaster only.', 1200);
++      return getElementSpec(selectedElement);
++    }
+     const avail = getAvailableElements();
+     if (avail.length <= 1) {
+       const spec = getElementSpec(selectedElement);
+@@ -4992,7 +4999,7 @@ export function createElementalGunsManager(env = {}) {
+     }
+     const G = env.G;
+     if (pillEl) {
+-      const visible = Boolean(G && G.mode === 'seek' && G.phase !== 'menu' && G.phase !== 'vs');
++      const visible = Boolean(G && G.mode === 'seek' && G.phase !== 'menu' && G.phase !== 'vs' && !isQuickMatch());
+       pillEl.classList.toggle('hidden', !visible);
+       if (visible && pillEl.dataset.elem !== selectedElement) {
+         syncHudPill(false);
+diff --git a/genre_king.js b/genre_king.js
+index 9fd8f47..e115c99 100644
+--- a/genre_king.js
++++ b/genre_king.js
+@@ -13,6 +13,8 @@
+  *   5. Funny Post-Match Superlative Awards + Live 3-Map Rematch Voting.
+  * ========================================================================== */
+ 
++import { isQuickMatch } from './quick_mode.js?v=2';
++
+ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+ 
+ function escHtml(s) {
+@@ -199,7 +201,7 @@ export function createGenreKingManager(env = {}) {
+   let mapVoteState = null; // { candidates: [id,id,id], votes: Map<voterKey, mapId>, myVote: null }
+ 
+   function isOverdriveActive() {
+-    if (!G || G.over || G.isTutorial) return false;
++    if (!G || G.over || G.isTutorial || isQuickMatch()) return false; // ⚡ Quick: no Hue Overdrive
+     const active = G.phase === 'survive' || G.phase === 'seek';
+     return Boolean(active && G.t > 0 && G.t <= 25);
+   }
+@@ -303,7 +305,8 @@ export function createGenreKingManager(env = {}) {
+     if (typeof document === 'undefined') return;
+     const arcWrap = document.getElementById('crossHeatArc');
+     if (!arcWrap) return;
+-    const activeSeek = Boolean(G && G.mode === 'seek' && G.phase === 'seek' && !G.over && !G.isTutorial && G.player);
++    // ⚡ Quick: no heat-arc crosshair (it is a proximity radar; Quick seekers read props, not a meter).
++    const activeSeek = Boolean(G && G.mode === 'seek' && G.phase === 'seek' && !G.over && !G.isTutorial && G.player && !isQuickMatch());
+     if (!activeSeek) {
+       arcWrap.classList.add('hidden');
+       arcWrap.dataset.temp = 'none';
+@@ -371,7 +374,7 @@ export function createGenreKingManager(env = {}) {
+   }
+ 
+   function trapInBubbleCage(ch) {
+-    if (!ch || !THREE || !scene) return null;
++    if (!ch || !THREE || !scene || isQuickMatch()) return null; // ⚡ Quick: a soak is final (ghost), no bubble
+     const existing = bubbleCages.find((c) => c.ch === ch);
+     if (existing) return existing;
+     const u = ch.userData;
+@@ -531,6 +534,7 @@ export function createGenreKingManager(env = {}) {
+ 
+   function triggerBoopOrBait(ch) {
+     if (!ch || !G || G.over || G.spectating || G.ghost || G.mode !== 'hide') return false;
++    if (isQuickMatch()) return false; // ⚡ Quick: no boop / bait props
+     if (ch === G.player && boopCdLeft > 0) {
+       env.hint?.(`💫 Boop recharging (${Math.ceil(boopCdLeft)}s)…`, 900);
+       return false;
+@@ -708,7 +712,7 @@ export function createGenreKingManager(env = {}) {
+     if (typeof document !== 'undefined') {
+       const btn = document.getElementById('btnBoop');
+       if (btn && G) {
+-        const show = G.mode === 'hide' && !G.over && !G.spectating && !G.ghost && (G.phase === 'survive' || G.phase === 'hide');
++        const show = G.mode === 'hide' && !G.over && !G.spectating && !G.ghost && (G.phase === 'survive' || G.phase === 'hide') && !isQuickMatch();
+         btn.classList.toggle('hidden', !show);
+         if (show) {
+           const ready = boopCdLeft <= 0.05;
+@@ -943,7 +947,7 @@ export function createGenreKingManager(env = {}) {
+   }
+ 
+   function addWantedStar(ch, reason = 'Mischief') {
+-    if (!ch || G?.over || G?.isTutorial) return 0;
++    if (!ch || G?.over || G?.isTutorial || isQuickMatch()) return 0; // ⚡ Quick: no wanted stars
+     const prev = getWantedStars(ch);
+     const next = clamp(prev + 1, 1, 5);
+     wantedByChar.set(ch, next);
+diff --git a/hider_tricks.js b/hider_tricks.js
+index 253ae53..a5805c3 100644
+--- a/hider_tricks.js
++++ b/hider_tricks.js
+@@ -10,6 +10,8 @@
+  *   5. Warm Storybook Cream HUD Bar (#hiderTricksBar) + #hsBubbleBlind overlay
+  * ============================================================================ */
+ 
++import { isQuickMatch, QUICK_RULES } from './quick_mode.js?v=2';
++
+ const DECOY_CD_MS = 16000;
+ const SMOKE_CD_MS = 12000;
+ const TAUNT_CD_MS = 7000;
+@@ -954,6 +956,8 @@ export function createHiderTricksManager(env) {
+ 
+   function useDecoy(ch = env.G?.player, opts = null) {
+     if (!ch) ch = env.G?.player;
++    // ⚡ Quick rounds have no decoys (one rule set, no extra systems in 30 s).
++    if (isQuickMatch()) return false;
+     const fromNet = !!(opts && opts.fromNet);
+     const freeEmergency = !!(opts && opts.freeEmergency);
+     if (!isLivingHider(ch) || (!fromNet && !freeEmergency && !isValidTrickPhase(ch))) return false;
+@@ -1424,6 +1428,13 @@ export function createHiderTricksManager(env) {
+   // --------------------------------------------------------------------------
+   function useTaunt(ch = env.G?.player, tauntIdOverride = null, opts = null) {
+     if (!ch) ch = env.G?.player;
++    // ⚡ Quick rounds have no whistle: every hider gives one giggle at 0:10 instead.
++    if (isQuickMatch()) {
++      if (ch === env.G?.player && !(opts && opts.fromNet)) {
++        env.hint?.(`🔔 No whistle in Quick — every spirit giggles once at 0:${String(QUICK_RULES.revealAtSec).padStart(2, '0')}`, 1600);
++      }
++      return false;
++    }
+     const fromNet = !!(opts && opts.fromNet);
+     if (!isLivingHider(ch) || (!fromNet && !isValidTrickPhase(ch))) return false;
+ 
+@@ -1487,6 +1498,24 @@ export function createHiderTricksManager(env) {
+     return true;
+   }
+ 
++  // ⚡ Quick reveal: the warning cue (sound + arc + hint) revealWarnSec before 0:10, then exactly one giggle per hider at
++  // 0:10 with today's giggle cue radius, so seekers (bots and humans) hear it the same way. Driven by the hunt clock,
++  // so every client gives the same giggles at the same moment.
++  function updateQuickReveal(h, st, G) {
++    const t = Number(G.t) || 0;
++    if (!st.quickWarned && t <= QUICK_RULES.revealAtSec + QUICK_RULES.revealWarnSec) {
++      st.quickWarned = true;
++      if (h === G.player && !G.spectating) {
++        synthGiggleWarn();
++        env.hint?.(`🔔 Every spirit giggles in ${QUICK_RULES.revealWarnSec}s — hold still or slip somewhere quieter!`, 2600);
++      }
++    }
++    if (!st.quickGiggled && t <= QUICK_RULES.revealAtSec) {
++      st.quickGiggled = true;
++      triggerAutoGiggle(h, st);
++    }
++  }
++
+   function triggerAutoGiggle(h, st) {
+     st.giggleTimer = GIGGLE_INTERVAL_SEC;
+     st.giggleWarned = false;
+@@ -1750,12 +1779,28 @@ export function createHiderTricksManager(env) {
+     if (!showBar) return;
+ 
+     const st = getCharState(G.player);
++    // ⚡ Quick: no Decoy; the Whistle pill becomes the 0:10 giggle countdown (same arc, not a button).
++    const quick = isQuickMatch();
++    if (_htHudCache.quick !== quick) {
++      _htHudCache.quick = quick;
++      if (btnDecoyEl) btnDecoyEl.classList.toggle('hidden', quick);
++      if (btnTauntEl) btnTauntEl.classList.toggle('is-quick-giggle', quick);
++      const kbd = btnTauntEl ? btnTauntEl.querySelector('.ht-key') : null;
++      if (kbd) kbd.classList.toggle('hidden', quick);
++      const title = btnTauntEl ? btnTauntEl.querySelector('.ht-txt b') : null;
++      if (title) title.innerHTML = quick ? 'Giggle' : 'Whistle <span class="ht-3x">3×</span>';
++      if (btnTauntEl) btnTauntEl.title = quick ? 'Every spirit giggles once at 0:10' : 'Playful Whistle [T] — 3× Bonus near Seekers!';
++    }
+     const setText = (el, key, val) => {
+       if (el && _htHudCache[key] !== val) {
+         _htHudCache[key] = val;
+         el.textContent = val;
+       }
+     };
++    if (quick) {
++      updateQuickGiggleHud(G, st, setText);
++      // Petal Dash below stays as it is.
++    }
+ 
+     // 1. Decoy Pill
+     const myMaxDecoys = getMaxDecoysFor(G.player);
+@@ -1795,6 +1840,8 @@ export function createHiderTricksManager(env) {
+     setText(smokeCdEl, 'sCd', (!isDashing && smokeRem > 40) ? `${Math.ceil(smokeRem / 1000)}s` : '');
+     setText(smokeMetaEl, 'sMeta', isDashing ? '1.58× Sprint!' : '2× Shift');
+ 
++    if (quick) return;
++
+     // 3. Whistle / Auto-Giggle Pill
+     const tauntRem = Math.max(0, st.tauntReadyAt - now);
+     const tauntFrac = clamp(tauntRem / TAUNT_CD_MS, 0, 1);
+@@ -1836,6 +1883,25 @@ export function createHiderTricksManager(env) {
+     }
+   }
+ 
++  // ⚡ Quick giggle pill: full arc until the warning, drains over the revealWarnSec warning, then "Giggled".
++  function updateQuickGiggleHud(G, st, setText) {
++    const hunting = G.phase === 'survive';
++    const left = (Number(G.t) || 0) - QUICK_RULES.revealAtSec;
++    const warn = hunting && !st.quickGiggled && left <= QUICK_RULES.revealWarnSec;
++    const frac = !hunting ? 1 : (st.quickGiggled ? 0 : clamp(left / QUICK_RULES.revealWarnSec, 0, 1));
++    if (btnTauntEl && _htHudCache.gSoon !== warn) { _htHudCache.gSoon = warn; btnTauntEl.classList.toggle('giggle-soon', warn); }
++    if (btnTauntEl && _htHudCache.tCool !== false) { _htHudCache.tCool = false; btnTauntEl.classList.remove('is-cooling'); }
++    if (btnTauntEl && _htHudCache.tDare !== false) { _htHudCache.tDare = false; btnTauntEl.classList.remove('is-daredevil'); }
++    if (tauntSweepEl && _htHudCache.tSweep !== 'scaleY(0.00)') { _htHudCache.tSweep = 'scaleY(0.00)'; tauntSweepEl.style.transform = 'scaleY(0.00)'; }
++    setText(tauntCdEl, 'tCd', '');
++    if (giggleArcEl) {
++      const gVal = (84.82 * (1 - frac)).toFixed(1);
++      if (_htHudCache.gArc !== gVal) { _htHudCache.gArc = gVal; giggleArcEl.style.strokeDashoffset = gVal; }
++    }
++    const at = `0:${String(QUICK_RULES.revealAtSec).padStart(2, '0')}`;
++    setText(tauntMetaEl, 'tMeta', st.quickGiggled ? 'Giggled' : (warn ? `in ${Math.max(1, Math.ceil(left))}s!` : `at ${at}`));
++  }
++
+   // --------------------------------------------------------------------------
+   // Keyboard Input Handler
+   // --------------------------------------------------------------------------
+@@ -2002,8 +2068,11 @@ export function createHiderTricksManager(env) {
+           }
+         }
+ 
+-        // Dynamic Auto-Giggle Check during active hunt (tightens to 16s when only 1 Hider remains!)
+-        if (huntActive) {
++        // ⚡ Quick: one warned giggle from every living hider at 0:10 instead of the 35 s rhythm.
++        if (huntActive && isQuickMatch()) {
++          updateQuickReveal(h, st, G);
++        } else if (huntActive) {
++          // Dynamic Auto-Giggle Check during active hunt (tightens to 16s when only 1 Hider remains!)
+           const aliveCount = (G.allHiders || []).reduce((acc, c) => acc + (c && !c.userData?.actor?.eliminated ? 1 : 0), 0);
+           if (aliveCount <= 1 && st.giggleTimer > 16) st.giggleTimer = 16;
+           st.giggleTimer -= dt;
+diff --git a/hue_layer.js b/hue_layer.js
+index 0d19de7..0489f80 100644
+--- a/hue_layer.js
++++ b/hue_layer.js
+@@ -19,6 +19,8 @@
+  * in small pure functions (exported for tests).
+  * ========================================================================== */
+ 
++import { isQuickMatch, QUICK_RULES } from './quick_mode.js?v=2';
++
+ export const HUE_RULES = Object.freeze({
+   // --- paint
+   PAINT_DRAIN_SEC: 75,          // full coat -> bare, while disguised during the hunt
+@@ -316,7 +318,7 @@ export function createHueLayerManager(env) {
+   }
+ 
+   function onHiderHit(ch, elemId = 'water') {
+-    const u = ch?.userData; if (!u || G.isTutorial) return;
++    const u = ch?.userData; if (!u || G.isTutorial || isQuickMatch()) return; // ⚡ Quick: paint never fades
+     if (u.propId && !u.specialMode) u.hue = washPaint(u.hue, elemId);
+     u.hueChannelUntil = 0; // a hit interrupts repainting
+   }
+@@ -360,6 +362,7 @@ export function createHueLayerManager(env) {
+     const p = G.player; const u = p?.userData;
+     if (!p || G.mode !== 'hide' || G.over || G.spectating || G.ghost || u.actor?.eliminated) return false;
+     if (G.isTutorial) { env.hint('🎨 Repainting matters in real matches — your paint fades during the hunt!', 1800); return false; }
++    if (isQuickMatch()) { env.hint('🎨 Paint stays fresh in Quick rounds — no repainting needed.', 1500); return false; }
+     if (!u.propId || u.specialMode) { env.hint('🎨 Morph into a prop first — paint only matters on a disguise.', 1500); return false; }
+     const t = now();
+     if ((u.hueChannelUntil || 0) > t) return false;
+@@ -373,6 +376,8 @@ export function createHueLayerManager(env) {
+   }
+ 
+   function updatePaint(dt) {
++    // ⚡ Quick: no paint drain, wash, drips or repaints — a disguise looks fresh all round.
++    if (isQuickMatch()) return;
+     const t = now();
+     const hunt = huntActive();
+     const hiders = G.allHiders || [];
+@@ -937,6 +942,8 @@ export function createHueLayerManager(env) {
+     return { winStreak: w, lossStreak: l };
+   }
+   function currentBotDifficulty() {
++    // ⚡ Quick: one fixed skill for everyone ("Bots: Gentle"), no level or streak drift.
++    if (isQuickMatch()) return QUICK_RULES.botDifficulty;
+     if (isLive() && (env.getMP().getHumanCount ? env.getMP().getHumanCount() > 1 : true)) return 0.6;
+     const prog = env.getProgression && env.getProgression();
+     let level = 1;
+@@ -1052,7 +1059,8 @@ export function createHueLayerManager(env) {
+       setStyle('hueW', fill, 'width', `${Math.round(hue * 100)}%`);
+       setStyle('hueBg', fill, 'background', hue > 0.62 ? '#6bbf59' : hue > 0.35 ? '#e8a33d' : '#d9534f');
+     }
+-    if (ui.repaintBtn) {
++    if (ui.repaintBtn) setCls('rpQuick', ui.repaintBtn, 'hidden', isQuickMatch());
++    if (ui.repaintBtn && !isQuickMatch()) {
+       const painted = hideAlive && !!(pu.propId && !pu.specialMode);
+       const hue = painted ? clamp(pu.hue ?? 1, 0, 1) : 1;
+       const channel = painted && (pu.hueChannelUntil || 0) > t;
+@@ -1143,6 +1151,8 @@ export function createHueLayerManager(env) {
+   function onHuntStart() {
+     if (huntStarted || G.isTutorial) return;
+     huntStarted = true;
++    // ⚡ Quick: no Paint Pots and no paint tips (paint never fades); wells stay for the seekers' tanks.
++    if (isQuickMatch()) return;
+     for (const h of livingHiders()) { h.userData.hue = 1; h.userData.hueFreshUntil = now() + 3000; }
+     if (isAuth()) { for (let i = 0; i < HUE_RULES.POT_COUNT; i++) spawnPot(); }
+     if (G.mode === 'seek') {
+diff --git a/main.js b/main.js
+index 0a798a8..b9d8c9a 100644
+--- a/main.js
++++ b/main.js
+@@ -9,17 +9,17 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+-import { audio } from './audio.js?v=21';
++import { audio } from './audio.js?v=22';
+ import { haptics } from './haptics.js?v=2';
+ import { buildHeroCottage, mergeStatic } from './hero_cottage.js';
+ import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometryUtils.js';
+ import { createEndCinematic } from './end_cinematic.js';
+ import { createWorldOptimizer } from './world_optimizer.js?v=6';
+-import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager } from './ai_brains.js?v=18';
++import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager, HUMAN_REGEN_DELAY_MS, HUMAN_REGEN_PER_SEC } from './ai_brains.js?v=19';
+ import { PHOTON_CONFIG } from './photon_config.js?v=9';
+ import { createMultiplayerManager } from './multiplayer.js?v=22';
+-import { createHiderTricksManager, playTauntPreview } from './hider_tricks.js?v=11';
+-import { createSeekerGadgetsManager } from './seeker_gadgets.js?v=11';
++import { createHiderTricksManager, playTauntPreview } from './hider_tricks.js?v=12';
++import { createSeekerGadgetsManager } from './seeker_gadgets.js?v=12';
+ import { createWorldEventsManager } from './world_events.js?v=5';
+ import { createMatchFlowManager, swapRosterSides } from './match_flow.js?v=11';
+ import { createViralHighlightsManager } from './viral_highlights.js?v=9';
+@@ -27,7 +27,7 @@ import { createProgressionManager, isDevToolsEnabled } from './progression.js?v=
+ import { createCloudSave } from './cloud_save.js?v=3';
+ import { createAnalytics } from './analytics.js?v=3';
+ import { CLOUD_CONFIG } from './cloud_config.js?v=1';
+-import { createElementalGunsManager, ELEMENTAL_GUN_SPECS, getElementSpec } from './elemental_guns.js?v=14';
++import { createElementalGunsManager, ELEMENTAL_GUN_SPECS, getElementSpec } from './elemental_guns.js?v=15';
+ import {
+   ANIMAL_PROP_ICONS,
+   ANIMAL_PROP_DEFS,
+@@ -69,16 +69,16 @@ import { createMobilePerfManager, probeHalfFloatSupport } from './mobile_perf.js
+ import { createSeekerSkyDropManager } from './seeker_skydrop.js?v=10';
+ import { createTutorialManager } from './tutorial.js?v=4';
+ const GAME_VERSION = '8.4.0';
+-import { createHueLayerManager, HUE_RULES } from './hue_layer.js?v=5';
++import { createHueLayerManager, HUE_RULES } from './hue_layer.js?v=6';
+ import { createStatusFxManager } from './status_fx.js?v=1';
+-import { createGenreKingManager } from './genre_king.js?v=4';
++import { createGenreKingManager } from './genre_king.js?v=5';
+ import { createPainterlyGfxManager, buildReliefBumpTexture, buildPBRMapsFromCanvas } from './painterly_gfx.js?v=4';
+ import { createTier1VisualsManager, GRASS_BEND_UNIFORM_DECL, GRASS_BEND_VERTEX_GLSL } from './tier1_visuals.js?v=2';
+ import { createNextGenRendererBridge, createNextGenAssetLoader, probeWebGPUAdapter } from './nextgen_pipeline.js?v=2';
+ import {
+-  QUICK_RULES, QUICK_MAP_ID, QUICK_COUNTDOWN_SEC, isQuickPreferred, setQuickPreferred, onQuickPreferenceChange,
+-  preferredRules, setActiveRules, isQuickMatch, normalizeRules,
+-} from './quick_mode.js?v=1';
++  QUICK_RULES, QUICK_MAP_ID, QUICK_COUNTDOWN_SEC, QUICK_BOTS_LABEL, isQuickPreferred, setQuickPreferred, onQuickPreferenceChange,
++  preferredRules, setActiveRules, isQuickMatch, normalizeRules, quickWrongSprayPenaltySec,
++} from './quick_mode.js?v=2';
+ import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+ // BVH-accelerated raycasts: sight lines, camera bumps and water hits test a few triangles instead of whole buildings
+ THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+@@ -4295,7 +4295,8 @@ function getMudSpeedMul(ch) {
+ // Level-gated stat perks are local-only (never synced to peers), so in a live multi-human match clients would
+ // disagree about HP/fire rate and veterans would get hidden stat edges over other humans: perks stay off there.
+ function perksAllowedThisMatch() {
+-  return !G.isTutorial && !(MP && MP.isLiveSession());
++  // ⚡ Quick is a level playing field: no level perks for anyone (humans or bots), solo or live.
++  return !G.isTutorial && !(MP && MP.isLiveSession()) && !isQuickMatch();
+ }
+ 
+ function getCharHiderPerk(ch) {
+@@ -4315,7 +4316,8 @@ function getHiderBonusMaxHp(ch) {
+ }
+ 
+ function setCharHpTarget(ch, targetMax) {
+-  const effMax = targetMax + getHiderBonusMaxHp(ch);
++  // ⚡ Quick: every hider (human or bot, any prop or spot) has the same max HP.
++  const effMax = isQuickMatch() ? QUICK_RULES.uniformHiderHp : targetMax + getHiderBonusMaxHp(ch);
+   const u = ch.userData;
+   if (ch === G.player) {
+     const prevMax = G.maxHp || (BASE_HIDER_HP + getHiderBonusMaxHp(ch));
+@@ -7990,6 +7992,17 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+   pushFeed(elemSpec.icon, `${feedActorHtml(shooterChar, 'Seeker')} ${elemSpec.verb || 'soaked'} ${feedActorHtml(ch, 'Spirit')} (${escHtml(wasLabel)})`, sameTeamAsShooter ? 'soak' : 'warn');
+   audio.found(isPlayerVictim);
+ 
++  // ⚡ Quick: a soak is final (the hider becomes a ghost, no bubble rescue) and the seekers win the moment
++  // seekerWinSoaks hiders are soaked.
++  if (isQuickMatch() && !G.isTutorial) {
++    if (isPlayerVictim) G.spottedReason = spottedReasonFor(ch, shooterChar);
++    if (G.found >= QUICK_RULES.seekerWinSoaks) {
++      if (G.mode === 'seek' && isPlayerShooter) hint('Gotcha! 💦', 1200);
++      endQuickRoundOnSoaks();
++      return;
++    }
++  }
++
+   if (G.mode === 'seek') {
+     if (isPlayerShooter) {
+       hint(['Gotcha! 💦', 'Soaked! 🎉', `That was no ${wasLabel.toLowerCase()}! ✨`][G.found % 3], 1200);
+@@ -8001,7 +8014,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+     if (alive.length === 0) {
+       const myKills = G.player?.userData?.actor?.eliminations || 0;
+       requestAuthoritativeRoundEnd(true, 'All 5 Spirits Soaked!', `${fmtTime(G.t)} left · You soaked ${myKills}/5 · ${G.wrong} wrong sprays`, '🏆');
+-    } else if (genreKing && !u._bubbleUsed) {
++    } else if (genreKing && !u._bubbleUsed && !isQuickMatch()) {
+       u._bubbleUsed = true;
+       genreKing.trapInBubbleCage(ch);
+       pushFeed('🫧', `${feedActorHtml(ch, 'Spirit')} trapped in a Water Bubble (12s) — guard it from rescuing allies!`, 'soak');
+@@ -8015,7 +8028,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+     return;
+   }
+   // Pillar 3: Water Bubble-Cage Teammate Rescue (12s window when at least 1 living teammate can save you!)
+-  if (!G.isTutorial && genreKing && !u._bubbleUsed && alive.length >= 1) {
++  if (!G.isTutorial && genreKing && !u._bubbleUsed && alive.length >= 1 && !isQuickMatch()) {
+     u._bubbleUsed = true;
+     genreKing.trapInBubbleCage(ch);
+     pushFeed('🫧', `${feedActorHtml(ch, 'Spirit')} is trapped in a Water Bubble! Touch them within 12s to RESCUE!`, 'warn');
+@@ -8867,8 +8880,8 @@ function stepFrame(dt, now) {
+       G.specialLockT = Math.max(0, (G.specialLockT || 0) - dt);
+       const maxHp = G.maxHp || BASE_HIDER_HP;
+       const hasSecondWind = getCharHiderPerk(G.player) === 'second_wind';
+-      const regenDelayMs = hasSecondWind ? 2800 : 4500;
+-      const regenRate = hasSecondWind ? 22 : 14;
++      const regenDelayMs = hasSecondWind ? 2800 : HUMAN_REGEN_DELAY_MS;
++      const regenRate = hasSecondWind ? 22 : HUMAN_REGEN_PER_SEC;
+       if (G.mode === 'hide' && !G.spectating && G.hp < maxHp && now - G.lastHit > regenDelayMs) {
+         G.hp = Math.min(maxHp, G.hp + regenRate * dt);
+         if (G.hp / maxHp > 0.5) G.lowHint = false;
+diff --git a/quick_mode.js b/quick_mode.js
+index 1102ee4..f30a1be 100644
+--- a/quick_mode.js
++++ b/quick_mode.js
+@@ -28,6 +28,14 @@ export const QUICK_MAP_ID = 'meadow';
+ // Seconds of the hide prep during which the "Seekers land in N…" countdown shows.
+ export const QUICK_COUNTDOWN_SEC = 3;
+ 
++// Bot skill is fixed in Quick (QUICK_RULES.botDifficulty); the queue, VS screen and HUD say so.
++export const QUICK_BOTS_LABEL = 'Bots: Gentle';
++
++// Seconds a spray on a real prop costs the seekers' clock in Quick (less in the final stretch).
++export function quickWrongSprayPenaltySec(timeLeft) {
++  return timeLeft <= QUICK_RULES.finalStingSec ? QUICK_RULES.finalWrongSprayPenaltySec : QUICK_RULES.wrongSprayPenaltySec;
++}
++
+ const PREF_KEY = 'hs_quick_v1';
+ 
+ // Classic timings, unchanged from before Quick existed.
+diff --git a/seeker_gadgets.js b/seeker_gadgets.js
+index 3161c55..52cc752 100644
+--- a/seeker_gadgets.js
++++ b/seeker_gadgets.js
+@@ -9,6 +9,8 @@
+  *   3. Tactical Seeker Squad gadget usage + procedural WebAudio SFX + HUD bar.
+  * ========================================================================== */
+ 
++import { isQuickMatch } from './quick_mode.js?v=2';
++
+ const PULSE_CD_SEC = 18.0;
+ const PULSE_CD_MS = PULSE_CD_SEC * 1000;
+ const PULSE_RADIUS = 18.0;
+@@ -585,6 +587,11 @@ export function createSeekerGadgetsManager(env = {}) {
+       _sgHudCache.showBar = showBar;
+       barEl.classList.toggle('hidden', !showBar);
+     }
++    const noBomb = isQuickMatch();
++    if (btnBombEl && _sgHudCache.noBomb !== noBomb) {
++      _sgHudCache.noBomb = noBomb;
++      btnBombEl.classList.toggle('hidden', noBomb);
++    }
+ 
+     if (showBar && G.player) {
+       const st = getSeekerState(G.player, now);
+@@ -1275,6 +1282,8 @@ export function createSeekerGadgetsManager(env = {}) {
+ 
+   function useSplashBomb(seeker = env.G?.player, aimDirOverride = null, opts = null) {
+     const G = env.G;
++    // ⚡ Quick: no Splash Bomb for anyone (Echo Pulse stays: it warns the hiders it sweeps).
++    if (isQuickMatch()) return false;
+     const fromNet = !!(opts && opts.fromNet);
+     if (!THREE || !G || (!fromNet && !isHuntActive()) || !isValidSeeker(seeker)) {
+       return false;
+@@ -1600,6 +1609,10 @@ export function createSeekerGadgetsManager(env = {}) {
+     }
+ 
+     if (e.code === 'KeyE') {
++      if (isQuickMatch()) {
++        env.hint?.('💦 Quick rounds are water-blaster only — no Splash Bomb.', 1100);
++        return true;
++      }
+       if (G.phase !== 'seek') {
+         env.hint?.('💣 Splash Bomb unlocks once the hunt begins!', 1100);
+         return true;

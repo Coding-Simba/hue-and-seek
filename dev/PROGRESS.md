@@ -11,7 +11,7 @@ you don't want it on the live site.
 | CS1 Honest, never-stuck matchmaking + telemetry | `755ceab` | Done, all 9 items |
 | CS2 Fairness & bug fixes (all modes) | `166777f` | Done, all 9 items |
 | Review fixes for CS1+CS2 (two reviewers) | `e4ee3a4` | Done (see below) |
-| CS3a Quick mode infrastructure, flow and matchmaking | commit after `e4ee3a4` | Done (see "Quick mode (CS3a)") |
+| CS3a Quick mode infrastructure, flow and matchmaking | `1c736de` | Done (see "Quick mode (CS3a)") |
 
 Verified results (headless Chromium, phone viewport, offline/AI matches):
 - **Soft-lock fixed:** servers unreachable while online now spawns the player for both roles (was a frozen round). Roster watchdog added.
@@ -63,6 +63,10 @@ Verified results (headless Chromium, phone viewport, offline/AI matches):
 
 1. **CS3b — Quick rules** (3/5 soak win rule, systems off, fairness preset, plaza arena, tuning): see
    [workflows/next-quick-mode.js](workflows/next-quick-mode.js).
+   **Paused mid-way (2026-12-10).** The unfinished, unverified CS3b edits (9 files: ai_brains, audio, elemental_guns, genre_king,
+   hider_tricks, hue_layer, main, quick_mode, seeker_gadgets) are saved as [wip/cs3b-partial.patch](wip/cs3b-partial.patch); the
+   committed code stays at the verified CS3a state. To pick it up: `git apply dev/wip/cs3b-partial.patch`, then finish and test
+   CS3b (cache-version bumps for those modules are not done yet).
 2. **CS4** core HUD & feel, **CS5** round-end moments/haptics/results, **CS6** boot/perf wins, sw.js precache + CACHE_NAME bump, README alignment.
 3. Final adversarial review, full runtime verification, push.
 
