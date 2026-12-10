@@ -272,7 +272,8 @@ export function createAnalytics(env = {}) {
   }
 
   /**
-   * transport: 'photon' | 'relay' | 'local' | 'offline'; queueSec: matchmaking wait (0 when there was no queue);
+   * transport: 'photon' | 'relay' | 'local' | 'offline' | 'none' (online, but no server room was joined before the
+   * match started with AI); queueSec: matchmaking wait (0 when there was no queue);
    * variant: rules variant ('classic' | 'quick').
    */
   function matchStart({ mode, map, online = false, humans = 1, transport = '', queueSec = 0, variant = '' } = {}) {

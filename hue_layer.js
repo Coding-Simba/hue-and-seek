@@ -696,7 +696,6 @@ export function createHueLayerManager(env) {
     u.hueFreshUntil = now() + HUE_RULES.POT_FRESH_SEC * 1000;
     const mf = env.getMatchFlow && env.getMatchFlow();
     if (mf) mf.recordStat(ch, 'paintPots', 1);
-    const name = u.actor?.name || 'A spirit';
     if (ch === G.player) {
       env.audio?.found?.(false);
       env.haptics?.victory?.();
@@ -704,7 +703,7 @@ export function createHueLayerManager(env) {
       if (prog) prog.awardTokens('paint_pot', HUE_RULES.POT_TOKENS, `🎨 Paint Pot! +${HUE_RULES.POT_TOKENS} 🪙`, HUE_RULES.POT_XP);
       env.hint(`🎨 Paint Pot! Fresh coat for ${HUE_RULES.POT_FRESH_SEC}s · +${HUE_RULES.POT_POINTS} squad points`, 2200);
     } else if (G.mode === 'hide') {
-      env.pushFeed('🎨', `<b>${escapeHtml(name)}</b> grabbed a Paint Pot · +${HUE_RULES.POT_POINTS} pts`, 'ally');
+      env.pushFeed('🎨', `${feedNameHtml(ch, 'A spirit')} grabbed a Paint Pot · +${HUE_RULES.POT_POINTS} pts`, 'ally');
     } else {
       env.pushFeed('🎨', `A spirit grabbed a <b>Paint Pot</b> — +${HUE_RULES.POT_POINTS} to the hiders!`, 'warn');
     }
@@ -1094,6 +1093,12 @@ export function createHueLayerManager(env) {
 
   function escapeHtml(s) {
     return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  // A character's name for a feed line: escaped, with the AI chip for bots so they never pass for humans.
+  function feedNameHtml(ch, fallback) {
+    const act = ch?.userData?.actor;
+    return `<b>${escapeHtml(act?.name || fallback)}</b>${act?.isBot ? ' <span class="ai-tag">AI</span>' : ''}`;
   }
 
   // ------------------------------------------------------------------ lifecycle

@@ -8,7 +8,7 @@
  *   • Celebratory WebAudio stingers (Halftime Whistle/Gong + MVP Deal Chimes)
  * ========================================================================== */
 
-import { HUE_RULES, hueRoundPoints } from './hue_layer.js?v=4';
+import { HUE_RULES, hueRoundPoints } from './hue_layer.js?v=5';
 
 const HALFTIME_DURATION_SEC = 5.0;
 function resolveHalftimeDurationSec() {

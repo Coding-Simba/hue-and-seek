@@ -25,14 +25,21 @@ const argv = process.argv.slice(2); const PORT = argv.includes('--port') ? argv[
     const h = window.__hs; const G = h.G; const cvs = h.renderer.domElement; const p = G.player;
     const fire = (type, x, y) => cvs.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true }));
     const home = { x: p.position.x, z: p.position.z, gy: p.userData.groundY };
-    const trial = (dpx) => {
+    // One stick direction; the trial keeps the direction that moved furthest, so a wall next to the spawn does not
+    // cap the displacement of the stronger deflections.
+    const push = (dx, dy) => {
       p.position.x = home.x; p.position.z = home.z; p.userData.groundY = home.gy; h.stepSim(5, 1 / 60);
-      fire('pointerdown', 150, 250); fire('pointermove', 150 + dpx, 250);
+      fire('pointerdown', 150, 250); fire('pointermove', 150 + dx, 250 + dy);
       const x0 = p.position.x, z0 = p.position.z; let movingFrames = 0;
       for (let i = 0; i < 30; i++) { h.stepSim(1, 1 / 60); if (G.moving) movingFrames++; }
       const disp = Math.hypot(p.position.x - x0, p.position.z - z0); const spd = p.userData.spd || 0;
-      fire('pointerup', 150 + dpx, 250); h.stepSim(20, 1 / 60);
-      return { dpx, movingFrames, dispM: +disp.toFixed(3), spd: +spd.toFixed(2) };
+      fire('pointerup', 150 + dx, 250 + dy); h.stepSim(20, 1 / 60);
+      return { movingFrames, dispM: +disp.toFixed(3), spd: +spd.toFixed(2) };
+    };
+    const trial = (dpx) => {
+      const runs = [push(dpx, 0), push(-dpx, 0), push(0, dpx), push(0, -dpx)];
+      const best = runs.reduce((a, b) => (b.dispM > a.dispM ? b : a));
+      return { dpx, movingFrames: Math.max(...runs.map((r) => r.movingFrames)), dispM: best.dispM, spd: best.spd };
     };
     return [trial(3), trial(8), trial(14), trial(30), trial(55)];
   });

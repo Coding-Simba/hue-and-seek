@@ -37,6 +37,12 @@ function escHtml(s) {
   ));
 }
 
+// A character's name for a feed line: escaped, with the AI chip for bots so they never pass for humans.
+function feedNameHtml(ch, fallback) {
+  const act = ch?.userData?.actor;
+  return `<b>${escHtml(act?.name || fallback)}</b>${act?.isBot ? ' <span class="ai-tag">AI</span>' : ''}`;
+}
+
 // ============================================================================
 // Lightweight Lazy Procedural WebAudio Synthesizer (Storybook Tricks & Taunts)
 // ============================================================================
@@ -1115,14 +1121,14 @@ export function createHiderTricksManager(env) {
     if (shooterChar && shooterChar === env.G?.player) {
       triggerBubbleBlind(blindMs, ownerName);
       env.hint?.(isSoapTrap ? `🫧 Soap-Suds Decoy! Slippery ground!` : `🫧 Bamboozled! That was ${ownerName}'s Decoy!`, 1700);
-      env.pushFeed?.('🫧', `Bamboozled by <b>${escHtml(ownerName)}</b>'s <b>Decoy Clone</b>!`, 'warn');
+      env.pushFeed?.('🫧', `Bamboozled by ${feedNameHtml(decoy.owner, 'Spirit')}'s <b>Decoy Clone</b>!`, 'warn');
     }
 
     if (decoy.owner) {
       env.recordStat?.(decoy.owner, 'decoyTricks', 1);
       if (decoy.owner === env.G?.player) {
         env.awardTokens?.('decoy_hit', 25, `🎭 Decoy tricked ${shooterName}! +25 🪙`);
-        env.pushFeed?.('🫧', `<b>${escHtml(shooterName)}</b> fell for your <b>Decoy Clone</b>!`, 'ally');
+        env.pushFeed?.('🫧', `${feedNameHtml(shooterChar, 'Seeker')} fell for your <b>Decoy Clone</b>!`, 'ally');
       }
     }
     return true;

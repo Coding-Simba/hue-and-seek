@@ -22,7 +22,7 @@
  *    recovery, and real-movement progress watchdogs on every state.
  */
 
-import { HUE_RULES, paintSuspicionBoost } from './hue_layer.js?v=4';
+import { HUE_RULES, paintSuspicionBoost } from './hue_layer.js?v=5';
 
 export const TEAM_SIZE = 5;
 
@@ -269,7 +269,9 @@ export function makeNameplateSprite(THREE, name, team, { isBot = false } = {}) {
   const g = cv.getContext('2d');
   g.font = '800 26px Nunito, Fredoka, sans-serif';
   const chipW = isBot ? 40 : 0;
-  const nameW = Math.min(220 - chipW, Math.ceil(g.measureText(name).width));
+  // Pill = 28 px dot/padding + name + 10 px right padding + chip; keep it and its 4 px stroke inside the 256 px canvas
+  // (fillText squeezes longer names into nameW).
+  const nameW = Math.min(256 - 38 - chipW - 6, Math.ceil(g.measureText(name).width));
   const tw = nameW + 38 + chipW;
   const x0 = (256 - tw) * 0.5, y0 = 12, h = 40, r = 20;
 

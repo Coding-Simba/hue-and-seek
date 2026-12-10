@@ -2,6 +2,8 @@
 // Usage: node twoclient.js [--mode classic|quick] [--bgsec 10] [--port 8777]
 // A taps Play Hide, B taps Play Seek. Checks: same match, sync, host-background behaviour, leaver behaviour.
 // Host background is emulated the way mobile browsers behave: visibilityState -> 'hidden' + visibilitychange event, and rAF stops.
+// ok is true only when the two clients really met in one live match and the CS1.6 acceptance holds: while the host is
+// backgrounded the other client's bots keep moving and its clock never jumps back (> 0.5 s) after the host returns.
 const { chromium } = require('playwright');
 const argv = process.argv.slice(2);
 const arg = (k, d) => { const i = argv.indexOf('--' + k); return i >= 0 ? argv[i + 1] : d; };
@@ -33,7 +35,9 @@ const rafctl = () => { const orig = window.requestAnimationFrame.bind(window); w
   await ctx.setOffline(true);
   const st = (p) => p.evaluate(() => { const h = window.__hs; const G = h.G; const MP = h.MP; return { phase: G.phase, t: G.t != null ? Math.round(G.t * 10) / 10 : null, player: !!G.player, over: !!G.over, master: MP.isMaster(), live: MP.isLiveSession(), mode: G.mode }; });
   const t0 = Date.now();
-  await A.tap('#mobPlayHideBtn'); await B.tap('#mobPlaySeekBtn');
+  // Space the taps: a client that asks for a room before the first one has created its room (~260 ms) gets no
+  // offer, and the two would start separate solo matches.
+  await A.tap('#mobPlayHideBtn'); await A.waitForTimeout(450); await B.tap('#mobPlaySeekBtn');
   let started = false;
   for (let i = 0; i < 200; i++) { await A.waitForTimeout(300); const a = await st(A), b = await st(B); if (a.player && b.player && !a.over && !b.over && ['hide', 'survive', 'ready', 'seek'].includes(a.phase) && ['hide', 'survive', 'ready', 'seek'].includes(b.phase)) { started = true; break; } }
   out.playToBothControlMs = started ? Date.now() - t0 : null;
@@ -43,6 +47,7 @@ const rafctl = () => { const orig = window.requestAnimationFrame.bind(window); w
   out.stateA = await st(A); out.stateB = await st(B);
   out.sameMatch = out.rosterA.some((n) => n.startsWith('BobTest')) && out.rosterB.some((n) => n.startsWith('AliceTest'));
   out.opponents = out.rosterA.find((n) => n.startsWith('AliceTest'))?.split('|')[1] !== out.rosterA.find((n) => n.startsWith('BobTest'))?.split('|')[1];
+  if (!out.sameMatch || !out.stateA.live || !out.stateB.live) { out.ok = false; out.notes.push('clients did not meet in one live match — background results below are not meaningful'); }
   // wait for hunt phase on master
   const masterTag = out.stateA.master ? 'A' : 'B'; const M = P[masterTag]; const O = P[masterTag === 'A' ? 'B' : 'A'];
   out.master = masterTag;
@@ -64,6 +69,10 @@ const rafctl = () => { const orig = window.requestAnimationFrame.bind(window); w
   out.afterResume = { other: afterO, returning: afterM, otherTimerJumpBack: afterO.t != null && tBeforeResume != null ? Math.round((afterO.t - tBeforeResume) * 10) / 10 : null };
   out.returningNotice = await M.evaluate(() => (document.getElementById('hint')?.innerText || '') + ' | ' + [...document.querySelectorAll('#feed > *')].map((e) => e.innerText).slice(-2).join(' / '));
   out.otherFeedTail = await O.evaluate(() => [...document.querySelectorAll('#feed > *')].map((e) => e.innerText.replace(/\s+/g, ' ')).slice(-4));
+  if (!(out.botMoveNormal2s > 0)) { out.ok = false; out.notes.push("other client's bots did not move before the host left (stalled round?)"); }
+  if (!bgSamples.slice(1).every((b) => b.move2s > 0)) { out.ok = false; out.notes.push("other client's bots froze while the host was backgrounded"); }
+  if (!(out.afterResume.otherTimerJumpBack != null && out.afterResume.otherTimerJumpBack <= 0.5)) { out.ok = false; out.notes.push("other client's timer jumped back after the host returned"); }
+  if (out.errors.length) out.ok = false;
   await browser.close();
   console.log(JSON.stringify(out));
 })().catch((e) => { console.log(JSON.stringify({ ok: false, fatal: String(e && e.message || e).slice(0, 400) })); process.exit(1); });

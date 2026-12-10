@@ -30,8 +30,17 @@ export const PHOTON_CONFIG = {
   // Max matchmaking queue wait while another human is already in the room (seconds)
   queueMaxSeconds: 8,
 
-  // With no other human in the room after this long, lock right away and fill the match with labelled AI (seconds)
+  // Shortest solo queue: with no other human in the room, the match locks with labelled AI after this long — offline,
+  // or when the server room was joined quickly (seconds)
   soloQueueSeconds: 3,
+
+  // After a server room is joined, how long a solo player stays findable before the AI match locks (seconds).
+  // Photon tells at once who is already in the room; this mainly covers a second player arriving just after.
+  soloAfterJoinSeconds: 1.5,
+
+  // Longest a solo queue waits for a game-server room to be joined at all before starting with labelled AI
+  // (seconds). Slow mobile links still get to join; unreachable servers never hold the player for long.
+  connectWaitSeconds: 5,
 
   // Duration of the animated 5v5 VS Clash intro screen before round start (seconds)
   vsIntroSeconds: 2.5,

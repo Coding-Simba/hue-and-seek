@@ -15,17 +15,17 @@ import { buildHeroCottage, mergeStatic } from './hero_cottage.js';
 import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createEndCinematic } from './end_cinematic.js';
 import { createWorldOptimizer } from './world_optimizer.js?v=6';
-import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager } from './ai_brains.js?v=17';
-import { PHOTON_CONFIG } from './photon_config.js?v=7';
-import { createMultiplayerManager } from './multiplayer.js?v=20';
-import { createHiderTricksManager, playTauntPreview } from './hider_tricks.js?v=10';
+import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager } from './ai_brains.js?v=18';
+import { PHOTON_CONFIG } from './photon_config.js?v=8';
+import { createMultiplayerManager } from './multiplayer.js?v=21';
+import { createHiderTricksManager, playTauntPreview } from './hider_tricks.js?v=11';
 import { createSeekerGadgetsManager } from './seeker_gadgets.js?v=11';
 import { createWorldEventsManager } from './world_events.js?v=5';
-import { createMatchFlowManager } from './match_flow.js?v=9';
+import { createMatchFlowManager } from './match_flow.js?v=10';
 import { createViralHighlightsManager } from './viral_highlights.js?v=9';
 import { createProgressionManager, isDevToolsEnabled } from './progression.js?v=13';
 import { createCloudSave } from './cloud_save.js?v=3';
-import { createAnalytics } from './analytics.js?v=2';
+import { createAnalytics } from './analytics.js?v=3';
 import { CLOUD_CONFIG } from './cloud_config.js?v=1';
 import { createElementalGunsManager, ELEMENTAL_GUN_SPECS, getElementSpec } from './elemental_guns.js?v=14';
 import {
@@ -69,7 +69,7 @@ import { createMobilePerfManager, probeHalfFloatSupport } from './mobile_perf.js
 import { createSeekerSkyDropManager } from './seeker_skydrop.js?v=9';
 import { createTutorialManager } from './tutorial.js?v=3';
 const GAME_VERSION = '8.4.0';
-import { createHueLayerManager, HUE_RULES } from './hue_layer.js?v=4';
+import { createHueLayerManager, HUE_RULES } from './hue_layer.js?v=5';
 import { createStatusFxManager } from './status_fx.js?v=1';
 import { createGenreKingManager } from './genre_king.js?v=4';
 import { createPainterlyGfxManager, buildReliefBumpTexture, buildPBRMapsFromCanvas } from './painterly_gfx.js?v=4';
@@ -4892,7 +4892,8 @@ function currentOfflineReason() {
 }
 
 // `reasonOrFlag`: an offline reason, or a boolean (true = device offline, false = online), or null to work it out.
-function syncOfflineNoticeUI(reasonOrFlag = null) {
+// `connecting`: online, but no server room joined yet — the queue pill must not claim online matchmaking yet.
+function syncOfflineNoticeUI(reasonOrFlag = null, { connecting = false } = {}) {
   const reason = reasonOrFlag === true
     ? 'offline'
     : (reasonOrFlag === false ? '' : (typeof reasonOrFlag === 'string' ? reasonOrFlag : currentOfflineReason()));
@@ -4913,7 +4914,7 @@ function syncOfflineNoticeUI(reasonOrFlag = null) {
   const qDot = $('qOnlineDot');
   if (qDot) qDot.classList.toggle('is-offline', isOff);
   const qTxt = $('qMatchPillText');
-  if (qTxt) qTxt.textContent = copy ? copy.pill : 'ONLINE MATCHMAKING';
+  if (qTxt) qTxt.textContent = copy ? copy.pill : (connecting ? 'CONNECTING…' : 'ONLINE MATCHMAKING');
   const qNote = $('qOfflineNotice');
   if (qNote) {
     qNote.classList.toggle('hidden', !isOff);
@@ -4938,7 +4939,7 @@ if (typeof window !== 'undefined') {
 
 function renderQueueScreen(snap) {
   if (!snap || !$('queueScreen')) return;
-  syncOfflineNoticeUI(typeof snap.offlineReason === 'string' ? snap.offlineReason : Boolean(snap.offline));
+  syncOfflineNoticeUI(typeof snap.offlineReason === 'string' ? snap.offlineReason : Boolean(snap.offline), { connecting: !!snap.connecting });
   if ($('qTimer')) $('qTimer').textContent = fmtQueueSec(snap.elapsed);
   // The longest this queue can still take: the short solo lock, or the full window once other humans are here.
   const lockSec = snap.lockSec || snap.maxSec || 30;
@@ -5426,7 +5427,8 @@ MP = createMultiplayerManager({
       } else if (Math.abs((G.t || 0) - rt) > 0.75) {
         G.t = rt;
       }
-    } else if (stage === 'prep' && Math.abs((G.t || 0) - rt) > 0.85) {
+    } else if (stage === 'prep' && (G.phase === 'hide' || G.phase === 'ready') && Math.abs((G.t || 0) - rt) > 0.85) {
+      // Only while this client is still in prep: a late prep packet must not rewind a hunt timer that already started.
       G.t = rt;
     }
   },
@@ -5567,7 +5569,7 @@ let leftLiveWhileHidden = false;
 
 function leaveLiveMatchIfHidden() {
   if (typeof document === 'undefined' || document.visibilityState !== 'hidden') return;
-  if (!MP || !MP.isLiveSession()) return;
+  if (!MP || !MP.hasLiveRoomToLeave()) return;
   MP.leaveLiveSessionToSolo();
   leftLiveWhileHidden = true;
   trackNetEvent('left_hidden', { phase: G.phase || '' });
@@ -6973,13 +6975,17 @@ function endRound(win, title, sub, emoji, fromNet = false) {
   }, 350);
 }
 
-function requestAuthoritativeRoundEnd(win, title, sub, emoji) {
+const isHuntTimeUp = () => (G.phase === 'survive' || G.phase === 'seek') && (G.t || 0) <= 0;
+
+// `stillDue` (optional): re-checked before a guest ends the round on its own, e.g. a time-up ending is void if the
+// master's clock sync has since put time back on the hunt timer.
+function requestAuthoritativeRoundEnd(win, title, sub, emoji, stillDue = null) {
   if (G.over) return;
   if (MP && MP.isLiveSession() && !MP.isMaster()) {
     if (!nonMasterEndTO) {
       nonMasterEndTO = setTimeout(() => {
         nonMasterEndTO = 0;
-        if (!G.over && G.phase !== 'menu' && G.phase !== 'vs') {
+        if (!G.over && G.phase !== 'menu' && G.phase !== 'vs' && (!stillDue || stillDue())) {
           endRound(win, title, sub, emoji);
         }
       }, 1150);
@@ -7986,7 +7992,9 @@ document.addEventListener('mousemove', (e) => {
 // Radial deadzone + gentle response curve for the move stick: a resting thumb (a few px of drift) must not walk the
 // character (step sounds, "moving" tells), while full deflection still gives full speed (TC-9).
 const STICK_DEADZONE = 0.18; // fraction of the joystick radius
-const STICK_CURVE_EXP = 1.4;
+// Kept close to linear: the deadzone rescale already slows the low end, and a steeper curve (1.4) left half
+// deflection at ~27% speed. With 1.15, half deflection is ~34% and three-quarters ~66%.
+const STICK_CURVE_EXP = 1.15;
 function shapeStickInput(nx, ny) {
   const r = Math.hypot(nx, ny);
   if (r <= STICK_DEADZONE) return { x: 0, y: 0 };
@@ -8756,10 +8764,10 @@ function stepFrame(dt, now) {
             const asTxt = u.specialLabel || (u.propId && KIT.props[u.propId] ? KIT.props[u.propId].label.toLowerCase() : 'spirit');
             const alliesLeft = Math.max(0, alive.length - 1);
             // No '+N courage' here: G.boldSec is never scored, so the subtitle must not promise points.
-            requestAuthoritativeRoundEnd(true, alive.length >= TEAM_SIZE ? 'Flawless! All 5 Unseen!' : `Unseen! ${alive.length} of ${TEAM_SIZE} Spirits Survived`, `You${alliesLeft ? ` + ${alliesLeft} ally spirit${alliesLeft === 1 ? '' : 's'}` : ''} survived as a ${asTxt}`, '🎭');
+            requestAuthoritativeRoundEnd(true, alive.length >= TEAM_SIZE ? 'Flawless! All 5 Unseen!' : `Unseen! ${alive.length} of ${TEAM_SIZE} Spirits Survived`, `You${alliesLeft ? ` + ${alliesLeft} ally spirit${alliesLeft === 1 ? '' : 's'}` : ''} survived as a ${asTxt}`, '🎭', isHuntTimeUp);
           } else {
             const heroes = alive.map((h) => h.userData.actor?.name || 'Ally').join(', ');
-            requestAuthoritativeRoundEnd(true, `Squad Clutch! ${alive.length} of ${TEAM_SIZE} Survived`, `${heroes} outsmarted the 5 seekers till 0:00!`, '✨');
+            requestAuthoritativeRoundEnd(true, `Squad Clutch! ${alive.length} of ${TEAM_SIZE} Survived`, `${heroes} outsmarted the 5 seekers till 0:00!`, '✨', isHuntTimeUp);
           }
         }
       } else {
@@ -8776,7 +8784,7 @@ function stepFrame(dt, now) {
           hint('Touchdown! Hunt with your 4 seeker allies! 💦', 1800);
         } else if (G.phase === 'seek' && G.t <= 0) {
           const myKills = G.player?.userData?.actor?.eliminations || 0;
-          requestAuthoritativeRoundEnd(false, `Time Up! ${TEAM_SIZE - G.found} of ${TEAM_SIZE} Spirits Escaped`, `Squad soaked ${G.found} of ${TEAM_SIZE} · You got ${myKills} · ${G.wrong} wrong sprays`, '⏰');
+          requestAuthoritativeRoundEnd(false, `Time Up! ${TEAM_SIZE - G.found} of ${TEAM_SIZE} Spirits Escaped`, `Squad soaked ${G.found} of ${TEAM_SIZE} · You got ${myKills} · ${G.wrong} wrong sprays`, '⏰', isHuntTimeUp);
         }
       }
     }

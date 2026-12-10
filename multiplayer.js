@@ -15,8 +15,8 @@
  */
 
 import { Photon } from './vendor/photon-realtime.esm.js';
-import { PHOTON_CONFIG, resolvePhotonAppId, resolveAutoPhotonCluster } from './photon_config.js?v=7';
-import { TEAM_SIZE, pickBotHandles, randomPlayerHandle } from './ai_brains.js?v=17';
+import { PHOTON_CONFIG, resolvePhotonAppId, resolveAutoPhotonCluster } from './photon_config.js?v=8';
+import { TEAM_SIZE, pickBotHandles, randomPlayerHandle } from './ai_brains.js?v=18';
 
 const EVT_QUEUE_SNAPSHOT = 10;
 const EVT_MATCH_LOCK     = 11;
@@ -30,6 +30,8 @@ const EVT_ROUND_END      = 24;
 const EVT_GADGET         = 25;
 
 const GAMERTAG_STORAGE_KEY = 'hs_gamertag';
+// A queue still connecting after this long tells the player the servers are slow and when the AI match starts.
+const CONNECT_SLOW_SEC = 2.5;
 export const PARTY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export function generatePartyCode() {
@@ -1864,6 +1866,8 @@ export function createMultiplayerManager(hooks = {}) {
   let queueTickTimer = null;
   let schedule = null;       // { hiderBots: [5], seekerBots: [5] }
   let queueEnteredMs = 0;    // when the player actually started waiting (party launches skip the wait)
+  let queueJoinedSec = null; // queue seconds at which a room was first joined (null: not yet)
+  let lockedWithoutRoom = false; // the last queue locked while online without ever joining a server room
   let lastQueueResult = null; // analytics summary of the most recent roster lock
   let activeRoster = null;
   let myActorId = 'local';
@@ -2598,10 +2602,11 @@ export function createMultiplayerManager(hooks = {}) {
   }
 
   // Why matchmaking is running without game servers: '' (it is not), 'offline' (the device has no network) or
-  // 'unreachable' (the device is online, but Photon and the relay brokers could not be reached).
+  // 'unreachable' (the device is online, but no game-server room could be joined: Photon and the relay brokers
+  // failed, or did not answer before the queue had to start the match with AI).
   function getOfflineReason() {
     if (isNetworkOffline()) return 'offline';
-    if (offlineFallback || (transport ? transport.kind === 'shared-local' : false)) return 'unreachable';
+    if (offlineFallback || lockedWithoutRoom || (transport ? transport.kind === 'shared-local' : false)) return 'unreachable';
     return '';
   }
 
@@ -2609,29 +2614,43 @@ export function createMultiplayerManager(hooks = {}) {
     return getOfflineReason() !== '';
   }
 
-  // Transport tier for analytics: 'photon' | 'relay' | 'offline' (device has no network) | 'local' (online, but no
-  // server room joined — the BroadcastChannel fallback, or a solo AI match locked before any server answered).
-  function transportTier() {
-    if (isNetworkOffline()) return 'offline';
-    if (!transport || !transport.isJoined()) return 'local';
-    const kind = transport.kind;
+  function tierOfKind(kind) {
     if (kind === 'photon-cloud') return 'photon';
     if (kind === 'global-cloud') return 'relay';
     return 'local';
   }
 
-  function computeQueueStatusText(elapsed, worldTitle, realCount = 1) {
+  // Transport tier for analytics: 'photon' | 'relay' | 'local' (BroadcastChannel room, or a match with no transport
+  // at all) | 'offline' (device has no network) | 'none' (online, but the queue locked before any server room was
+  // joined — servers unreachable or too slow to answer).
+  function transportTier() {
+    if (isNetworkOffline()) return 'offline';
+    if (transport && transport.isJoined()) return tierOfKind(transport.kind);
+    return lockedWithoutRoom ? 'none' : 'local';
+  }
+
+  function isQueueConnecting() {
+    return !(transport && transport.isJoined()) && !getOfflineReason();
+  }
+
+  function computeQueueStatusText(elapsed, worldTitle, realCount = 1, lockSec = 0) {
     const reason = getOfflineReason();
     if (reason === 'offline') return '📡 Offline — playing with AI';
     if (reason === 'unreachable') return "Couldn't reach game servers — playing with AI";
     // Until a server room is joined nobody can be found, so say so instead of "looking for players".
-    const connecting = !(transport && transport.isJoined());
+    const connecting = isQueueConnecting();
     const aiNote = elapsed < 0.9 ? '' : ' · AI fills the rest';
     if (partyCode) {
       if (connecting) return `Connecting Party Room ${partyCode}…${aiNote}`;
       return `Party Room ${partyCode} · ${realCount} friend${realCount === 1 ? '' : 's'} · AI fills the rest in ${worldTitle}…`;
     }
-    if (connecting) return `Connecting to matchmaking…${aiNote}`;
+    if (connecting) {
+      // Past the usual connect time, say plainly that the match will start with AI if the servers stay silent.
+      if (elapsed >= CONNECT_SLOW_SEC && lockSec > elapsed) {
+        return `Game servers slow to answer · AI match in ${Math.max(1, Math.ceil(lockSec - elapsed))}s`;
+      }
+      return `Connecting to matchmaking…${aiNote}`;
+    }
     const found = `${realCount} player${realCount === 1 ? '' : 's'} found`;
     if (realCount >= 2) return `Live lobby · ${found} · waiting for more · AI fills the rest`;
     return `Looking for players… ${found} · AI fills the rest`;
@@ -2670,8 +2689,9 @@ export function createMultiplayerManager(hooks = {}) {
       seekers: sPreview,
       offline: Boolean(offlineReason),
       offlineReason,
+      connecting: isQueueConnecting(),
       region: '',
-      statusText: computeQueueStatusText(elapsed, worldTitle, realPeers.length),
+      statusText: computeQueueStatusText(elapsed, worldTitle, realPeers.length, lockSec),
     };
   }
 
@@ -2753,6 +2773,11 @@ export function createMultiplayerManager(hooks = {}) {
     transport.sendEvent(code, tagged, toAll);
   }
 
+  function resetQueueConnectState() {
+    queueJoinedSec = null;
+    lockedWithoutRoom = false;
+  }
+
   // AI fill-ins finish appearing by the time a solo queue locks, so the 10 slots are full when the match starts.
   function aiFillSec(maxSec) {
     return Math.min(maxSec, PHOTON_CONFIG.soloQueueSeconds || 3);
@@ -2772,10 +2797,39 @@ export function createMultiplayerManager(hooks = {}) {
     }];
   }
 
+  // When a queue with no other human in it locks with AI (seconds after Play). Offline, or with a room joined early,
+  // that is soloQueueSeconds; a room joined late still stays findable for soloAfterJoinSeconds; a transport that
+  // never joins a room gives up after connectWaitSeconds.
+  function soloLockSec(maxSec) {
+    const base = aiFillSec(maxSec);
+    if (isNetworkOffline()) return base;
+    const after = queueJoinedSec == null
+      ? (PHOTON_CONFIG.connectWaitSeconds || 5)
+      : queueJoinedSec + (PHOTON_CONFIG.soloAfterJoinSeconds ?? 1.5);
+    return Math.min(maxSec, Math.max(base, after));
+  }
+
+  // The queue is locking with AI while the device is online but no server room was ever joined (servers unreachable
+  // or too slow). Record it and show it — queue pill, notices and lobby banner — instead of "online matchmaking".
+  function noteLockWithoutRoom(peers, elapsed) {
+    if ((transport && transport.isJoined()) || isNetworkOffline()) return;
+    lockedWithoutRoom = true;
+    // The fallback chain already reported 'unreachable' if it got as far as the local transport.
+    if (!offlineFallback) {
+      hooks.onNetEvent?.('unreachable', {
+        stage: 'lock',
+        tier: transport ? tierOfKind(transport.kind) : 'none',
+        connectMs: Math.round(elapsed * 1000),
+      });
+    }
+    hooks.onQueueTick?.(buildQueueSnapshot(peers, elapsed, queueCfg.maxSec, queueCfg.worldTitle, elapsed));
+  }
+
   function lockQueueAsMaster(forceAll = true) {
     if (state !== 'queue' || !queueCfg) return;
     const peers = currentQueuePeers();
     const elapsed = (performance.now() - queueStartMs) / 1000;
+    noteLockWithoutRoom(peers, elapsed);
     const meta = hooks.getWorldMeta ? hooks.getWorldMeta(queueCfg.mapId) : {};
     if (transport) transport.lockRoom();
     const composed = composeLobbySlots(peers, elapsed, forceAll);
@@ -2799,14 +2853,15 @@ export function createMultiplayerManager(hooks = {}) {
     const maxSec = queueCfg.maxSec;
     const elapsed = (performance.now() - queueStartMs) / 1000;
     const joined = transport && transport.isJoined();
+    if (joined && queueJoinedSec == null) queueJoinedSec = elapsed;
     const isMaster = !joined || transport.isMaster();
 
     if (!isMaster) return;
 
     const peers = currentQueuePeers();
-    // Alone in the room after soloQueueSeconds: start now with labelled AI instead of padding the wait.
-    // With another human already here (or expected back for a rematch), keep the full window open for more humans.
-    const lockAtSec = peers.length >= 2 || queueCfg.waitForHumans ? maxSec : aiFillSec(maxSec);
+    // Alone in the room: start soon with labelled AI instead of padding the wait (see soloLockSec).
+    // With another human already here (or expected: a rematch or a party), keep the full window open for more humans.
+    const lockAtSec = peers.length >= 2 || queueCfg.waitForHumans ? maxSec : soloLockSec(maxSec);
     const snap = buildQueueSnapshot(peers, elapsed, maxSec, queueCfg.worldTitle, lockAtSec);
     hooks.onQueueTick?.(snap);
     if (joined && peers.length >= 2) {
@@ -2872,6 +2927,7 @@ export function createMultiplayerManager(hooks = {}) {
     currentRound = 1;
     queueStartMs = performance.now() - 30000;
     queueEnteredMs = performance.now();
+    resetQueueConnectState();
 
     const meta = hooks.getWorldMeta ? hooks.getWorldMeta(targetMapId) : {};
     queueCfg = {
@@ -3014,7 +3070,7 @@ export function createMultiplayerManager(hooks = {}) {
           return;
         }
         hooks.onNetEvent?.('fallback', { from: tier === 'photon-cloud' ? 'photon' : 'relay', to: 'local' });
-        if (!isNetworkOffline()) hooks.onNetEvent?.('unreachable', {});
+        if (!isNetworkOffline()) hooks.onNetEvent?.('unreachable', { stage: 'fallback' });
         offlineFallback = true;
         transport = createLocalRoomTransport(attachTransportCallbacks(startOpts, 'shared-local'));
         transport.connectAndJoin(startOpts);
@@ -3129,6 +3185,9 @@ export function createMultiplayerManager(hooks = {}) {
       currentRound = 1;
       queueStartMs = performance.now();
       queueEnteredMs = queueStartMs;
+      resetQueueConnectState();
+      // A party queue expects the friends in the party room, so it keeps the full window open for them
+      // instead of locking a solo AI match while a friend is still connecting.
       queueCfg = {
         mode,
         mapId: effectiveMapId,
@@ -3137,6 +3196,7 @@ export function createMultiplayerManager(hooks = {}) {
         elemGun,
         worldTitle: effectiveWorldTitle,
         maxSec,
+        waitForHumans: true,
       };
 
       const existingPeers = transport && transport.isJoined() ? transport.getPeers() : [];
@@ -3179,6 +3239,7 @@ export function createMultiplayerManager(hooks = {}) {
     currentRound = 1;
     queueStartMs = performance.now();
     queueEnteredMs = queueStartMs;
+    resetQueueConnectState();
     // A rematch of a match that had other humans expects them back, so it keeps the full window open for them.
     const waitForHumans = Boolean(rematchRoom) && (lastQueueResult?.humans || 1) >= 2;
     queueCfg = { mode, mapId, spiritMap, hat, elemGun, worldTitle, maxSec, waitForHumans };
@@ -3324,14 +3385,22 @@ export function createMultiplayerManager(hooks = {}) {
   // takeover; here every remote human becomes a local AI through the same hook a departing peer triggers.
   // Used when the app goes to the background: a hidden page stops its frame loop, and a room master that stops
   // simulating freezes every bot on every peer (and rewinds their clocks when it comes back).
+  // Also during the VS intro of a match with other humans: a hidden page may not run the VS timer until it is shown
+  // again, and the room would wait for this client the whole time.
+  function hasLiveRoomToLeave() {
+    if (isLiveSession()) return true;
+    return state === 'vs' && !!transport && transport.isJoined() && (activeRoster?.humanCount || 1) >= 2;
+  }
+
   function leaveLiveSessionToSolo() {
-    if (!isLiveSession() || !activeRoster) return [];
+    if (!hasLiveRoomToLeave() || !activeRoster) return [];
     const remoteHumans = [...(activeRoster.hiders || []), ...(activeRoster.seekers || [])]
       .filter((p) => p && !p.isBot && p.actorId !== myActorId)
       .map((p) => p.actorId);
     transport.leave();
     transport = null;
-    state = 'solo_match';
+    // In the VS intro the match has not started yet: markMatchStarted makes it a solo match (no transport).
+    if (state === 'live') state = 'solo_match';
     convertRosterHumansToAi(remoteHumans, myActorId);
     remoteTargets.clear();
     for (const id of remoteHumans) hooks.onRemotePeerLeft?.(id, true, myActorId, { selfLeft: true });
@@ -3658,6 +3727,7 @@ export function createMultiplayerManager(hooks = {}) {
     resetForNextRound,
     markMatchStarted,
     isLiveSession,
+    hasLiveRoomToLeave,
     leaveLiveSessionToSolo,
     isMaster,
     isOffline,
