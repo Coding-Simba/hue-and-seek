@@ -1,0 +1,867 @@
+diff --git a/haptics.js b/haptics.js
+index 99b9ac6..bb80b96 100644
+--- a/haptics.js
++++ b/haptics.js
+@@ -368,35 +368,48 @@ export function createHapticsManager(options = {}) {
+   /**
+    * Tailored elemental sprayer & Sky-Turret recoil feel:
+    * `water`, `fire`, `snow`, `earth`, `air`, plus `turret` heavy double-kick!
++   * One pulse on the fire press (`{ press: true }`), then at most one every FIRE_HOLD_MS while the trigger is held:
++   * a buzz on every shot (~12/s) drowned out the hit-confirm and wrong-prop signals.
+    */
+-  function fireGun(element = 'water') {
+-    const elem = String(element || 'water').toLowerCase();
+-    if (elem === 'turret') {
+-      if (!canFire('fireGun', 82)) return false;
+-      return dispatchPattern([26, 32, 22], ['heavy', 'heavy']);
+-    }
+-    if (elem === 'earth') {
+-      if (!canFire('fireGun', 115)) return false;
+-      return dispatchImpact('heavy', 24);
+-    }
+-    if (elem === 'fire') {
+-      if (!canFire('fireGun', 78)) return false;
+-      return dispatchPattern([14, 18, 10], ['medium', 'light']);
++  const FIRE_HOLD_MS = 250;
++  function fireGun(element = 'water', opts = null) {
++    if (!enabled) return false;
++    if (opts && opts.press) {
++      // A press always ticks (40 ms guard against a doubled pointer event); the hold cadence restarts from it.
++      if (!canFire('firePress', 40)) return false;
++      lastFiredAt.fireGun = nowMs();
++    } else if (!canFire('fireGun', FIRE_HOLD_MS)) {
++      return false;
+     }
++    const elem = String(element || 'water').toLowerCase();
++    if (elem === 'turret') return dispatchPattern([26, 32, 22], ['heavy', 'heavy']);
++    if (elem === 'earth') return dispatchImpact('heavy', 24);
++    if (elem === 'fire') return dispatchPattern([14, 18, 10], ['medium', 'light']);
+     // The frost blaster's element id is 'snow' (elemental_guns.js); 'ice' kept as an alias.
+-    if (elem === 'snow' || elem === 'ice') {
+-      if (!canFire('fireGun', 84)) return false;
+-      return dispatchPattern([12, 14, 8], ['light', 'light']);
+-    }
+-    if (elem === 'air') {
+-      if (!canFire('fireGun', 88)) return false;
+-      return dispatchPattern([9, 20, 14], ['light', 'medium']);
+-    }
+-    // Default: 'water' continuous stream micro-pulse
+-    if (!canFire('fireGun', 72)) return false;
++    if (elem === 'snow' || elem === 'ice') return dispatchPattern([12, 14, 8], ['light', 'light']);
++    if (elem === 'air') return dispatchPattern([9, 20, 14], ['light', 'medium']);
++    // Default: 'water' stream micro-pulse
+     return dispatchImpact('light', 10);
+   }
+ 
++  /** Seeker hit-confirm: a crisp light tick when a spray damages a real hider (at most one per 90 ms). */
++  function hitConfirm() {
++    if (!canFire('hitConfirm', 90)) return false;
++    return dispatchImpact('light', 8);
++  }
++
++  /** Wrong prop (a real prop was sprayed): a distinct double soft thud. */
++  function wrongProp() {
++    if (!canFire('wrongProp', 300)) return false;
++    return dispatchPattern([20, 70, 20], ['medium', 'medium']);
++  }
++
++  /** Soak (a hider reaches 0 HP, shooter or victim): a heavy 3-pulse. */
++  function soak() {
++    if (!canFire('soak', 400)) return false;
++    return dispatchPattern([40, 45, 40, 45, 55], ['heavy', 'heavy', 'heavy']);
++  }
++
+   /** Impact rumble `[28, 30, 38]` (or heavier `[38, 28, 48]` when `heavy === true`) */
+   function takeHit(heavy = false) {
+     if (!canFire('takeHit', 120)) return false;
+@@ -428,6 +441,25 @@ export function createHapticsManager(options = {}) {
+     return dispatchPattern([18, 45, 24, 45, 36], ['light', 'medium', 'heavy'], 'SUCCESS');
+   }
+ 
++  /** Round / match loss: a slower, heavier warning pattern, clearly unlike the victory rhythm. */
++  function defeat() {
++    if (!canFire('celebrate', 320)) return false;
++    return dispatchPattern([55, 110, 40, 110, 85], ['medium', 'medium', 'heavy'], 'WARNING');
++  }
++
++  /**
++   * True when some backend can actually buzz: the Capacitor plugin, a native bridge, or the Web Vibration API.
++   * iOS Safari / WKWebView without the bridge has none of them, so the settings must not claim "ON" there.
++   */
++  function isSupported() {
++    try {
++      if (getCapacitorHaptics() || getAndroidBridge() || getIosHandler()) return true;
++      return typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
++    } catch (_) {
++      return false;
++    }
++  }
++
+   /** General-purpose impact helper (`'light' | 'medium' | 'heavy' | 'success' | 'warning' | 'error'`) */
+   function impact(kind = 'light') {
+     const k = String(kind || 'light').toLowerCase();
+@@ -444,6 +476,7 @@ export function createHapticsManager(options = {}) {
+ 
+   const api = {
+     isEnabled,
++    isSupported,
+     setEnabled,
+     toggle,
+     onChange,
+@@ -451,10 +484,14 @@ export function createHapticsManager(options = {}) {
+     morph,
+     wingFlap,
+     fireGun,
++    hitConfirm,
++    wrongProp,
++    soak,
+     takeHit,
+     heartbeat,
+     nervesBonus,
+     victory,
++    defeat,
+     impact,
+   };
+ 
+diff --git a/main.js b/main.js
+index 0a798a8..eeee38c 100644
+--- a/main.js
++++ b/main.js
+@@ -1622,6 +1622,7 @@ function buildBlenderChampionCharacter(isSeeker, opt = {}) {
+     skinColor: skinColorHex,
+     isBlenderChampion: true,
+     championKey: key,
++    headNode: head, // out-of-body cameras keep their distance from it (keepCameraOffHead)
+   };
+   animate(0, false, 0);
+   return root;
+@@ -4571,6 +4572,7 @@ function undisguise(ch) {
+ let chipList = [], chipKey = '';
+ function clearRound() {
+   clearTimeout(endRoundTO);
++  hideOutcomeSlam();
+   clearTimeout(nonMasterEndTO);
+   nonMasterEndTO = 0;
+   G.jumpHeld = false;
+@@ -6971,6 +6973,60 @@ function localSoakSummary() {
+   };
+ }
+ 
++// ============================================================ outcome slam
++// Every round end gets an immediate, unmistakable outcome moment: a big title + reason (#outcomeSlam), the outcome
++// sting and a win/loss haptic, before the halftime / results / end cinematic takes over (OUTCOME_SLAM_MS later).
++const OUTCOME_SLAM_MS = 1400;
++let outcomeSlamTO = 0;
++function showOutcomeSlam(win, title, sub, emoji) {
++  let el = $('outcomeSlam');
++  if (!el) {
++    el = document.createElement('div');
++    el.id = 'outcomeSlam';
++    el.className = 'outcome-slam';
++    el.setAttribute('role', 'status');
++    el.setAttribute('aria-live', 'assertive');
++    el.innerHTML = '<div class="os-card"><span class="os-emoji"></span><span class="os-kicker"></span>'
++      + '<h2 class="os-title"></h2><p class="os-reason"></p></div>';
++    ($('app') || document.body).appendChild(el);
++  }
++  el.querySelector('.os-emoji').textContent = emoji || (win ? '🏆' : '💦');
++  el.querySelector('.os-kicker').textContent = isQuickMatch() ? (win ? 'VICTORY' : 'DEFEAT') : (win ? 'ROUND WON' : 'ROUND LOST');
++  el.querySelector('.os-title').textContent = title || (win ? 'Victory!' : 'Defeat');
++  el.querySelector('.os-reason').textContent = sub || '';
++  el.classList.toggle('win', Boolean(win));
++  el.classList.toggle('lose', !win);
++  el.classList.remove('on');
++  void el.offsetWidth; // restart the slam animation
++  el.classList.add('on');
++  clearTimeout(outcomeSlamTO);
++  outcomeSlamTO = setTimeout(hideOutcomeSlam, OUTCOME_SLAM_MS + 250);
++}
++function hideOutcomeSlam() {
++  clearTimeout(outcomeSlamTO);
++  outcomeSlamTO = 0;
++  const el = $('outcomeSlam');
++  if (el) el.classList.remove('on');
++}
++// The outcome cue: the sting (a short win/lose call when the series cinematic follows with its own sting) + haptic.
++function playOutcomeCue(win, cinematicFollows) {
++  if (cinematicFollows) {
++    if (win) audio.win(); else audio.lose();
++  } else {
++    audio.endSting(win ? 'victory' : 'defeat', 0.12);
++  }
++  if (win) haptics.victory(); else haptics.defeat();
++}
++
++// Results card "Play it now" on a world this match unlocked: queue straight onto it (same side, same rules).
++function playUnlockedMapNow(mapId) {
++  if (!MAP_REGISTRY[mapId] || (progression && !progression.isMapUnlocked(mapId))) return;
++  audio.tap();
++  if (analytics) analytics.track('play_unlocked_map', { map: mapId });
++  selectMap(mapId);
++  enterMatchQueue(G.mode === 'seek' ? 'seek' : 'hide', afterMatchQueueOpts());
++}
++
+ function endRound(win, title, sub, emoji, fromNet = false) {
+   if (G.over) return;
+   clearTimeout(nonMasterEndTO);
+@@ -6982,8 +7038,11 @@ function endRound(win, title, sub, emoji, fromNet = false) {
+   if ($('dangerVignette')) $('dangerVignette').style.opacity = '0';
+   if ($('feverBanner')) $('feverBanner').classList.add('hidden');
+   if (viralHighlights) viralHighlights.setSpectating(false, []);
+-  if (win) haptics.victory();
++  const quickRound = isQuickMatch() && !G.isTutorial;
++  const cinematicFollows = Boolean(matchFlow && !G.isTutorial && !quickRound && matchFlow.getRoundNumber() === 2);
++  showOutcomeSlam(win, title, sub, emoji);
+   audio.music('end');
++  playOutcomeCue(win, cinematicFollows);
+   if (!fromNet && MP && MP.isLiveSession() && MP.isMaster()) {
+     const hidersWon = G.mode === 'hide' ? !!win : !win;
+     MP.broadcastRoundEnd(hidersWon, sub);
+@@ -6996,7 +7055,8 @@ function endRound(win, title, sub, emoji, fromNet = false) {
+     if (G.phase !== 'end') return;
+     if (matchFlow) {
+       const roundNo = matchFlow.getRoundNumber();
+-      const res = matchFlow.handleRoundEnd({ win, title, sub, emoji, fromNet, cinematicPlayed });
++      hideOutcomeSlam();
++      const res = matchFlow.handleRoundEnd({ win, title, sub, emoji, fromNet, cinematicPlayed, outcomeCuePlayed: true });
+       if (analytics && !G.isTutorial) {
+         analytics.roundEnd({ round: roundNo, win: !!win, mode: G.mode, variant: rulesVariant(), ...roundSoak });
+         if (res && res.seriesOver) {
+@@ -7019,6 +7079,8 @@ function endRound(win, title, sub, emoji, fromNet = false) {
+         if (progression && $('resultRewardsSlot')) {
+           progression.renderResultSummary($('resultRewardsSlot'));
+         }
++        // Level-ups / new worlds of this match, inside the card (toasts are hidden while results show).
++        if (progression && !G.isTutorial) progression.renderResultUnlocks({ onPlayMap: res.quick ? null : playUnlockedMapNow });
+         if (genreKing && !G.isTutorial) {
+           if (progression && win && G.mode === 'hide' && !(G._damageTaken > 0)) {
+             progression.recordPersonaStat?.('stealthWins', 1);
+@@ -7064,14 +7126,16 @@ function endRound(win, title, sub, emoji, fromNet = false) {
+       progression.recordAchievementStat('matchesCompleted', 1);
+       if (elementalGuns) elementalGuns.selectElement(progression.getActiveElemGun(), { silent: true, force: true });
+     }
+-    win ? audio.win() : audio.lose();
++    hideOutcomeSlam();
++    if (progression && !G.isTutorial) progression.renderResultUnlocks({ onPlayMap: playUnlockedMapNow });
++    else if ($('resultUnlockPanel')) $('resultUnlockPanel').classList.add('hidden');
+     $('rTitle').textContent = title; $('rSub').textContent = sub; $('rEmoji').textContent = emoji;
+     $('result').classList.add('on');
+   };
+   endRoundTO = setTimeout(() => {
+     if (G.phase !== 'end') return;
+-    // Quick matches are one round: no end cinematic and no auto replay, straight to the results.
+-    if (isQuickMatch() && !G.isTutorial) {
++    // Quick matches are one round: no end cinematic and no replay, straight to the results.
++    if (quickRound) {
+       finishRoundFlow();
+       return;
+     }
+@@ -7080,6 +7144,7 @@ function endRound(win, title, sub, emoji, fromNet = false) {
+     const finale = (matchFlow && !G.isTutorial && matchFlow.peekSeriesOutcome) ? matchFlow.peekSeriesOutcome() : null;
+     if (finale) {
+       cinematicPlayed = true;
++      hideOutcomeSlam();
+       endCinematic.play({
+         outcome: finale.won ? 'victory' : (finale.draw ? 'draw' : 'defeat'),
+         yourScore: finale.yourScore,
+@@ -7089,12 +7154,30 @@ function endRound(win, title, sub, emoji, fromNet = false) {
+       });
+       return;
+     }
+-    if (viralHighlights && !G.isTutorial) {
+-      viralHighlights.playRoundHighlight(finishRoundFlow);
+-      return;
+-    }
++    // No auto replay after round 1: the halftime card offers "Watch replay" (the clip renders only on that tap).
+     finishRoundFlow();
+-  }, 350);
++  }, OUTCOME_SLAM_MS);
++}
++
++// Out-of-body views (soaked, bubbled, ghost) never put the lens within CAM_HEAD_CLEARANCE of the head centre (just
++// above the champion's Head joint, which sits at the neck; a prop's upper half when disguised): push it straight
++// out, or up when it sits right on the head, instead of rendering the inside of the hat. The margin over 0.6 m
++// covers the idle/bubble bob that moves the head after the camera is placed.
++const CAM_HEAD_CLEARANCE = 0.75;
++const HEAD_CENTRE_ABOVE_JOINT = 0.15;
++const _camHeadPt = new THREE.Vector3();
++const _camHeadOff = new THREE.Vector3();
++function keepCameraOffHead(camPos, subj, footPy, ht) {
++  const su = subj.userData;
++  if (su.headNode && !su.propId && !su.specialMode) {
++    su.headNode.getWorldPosition(_camHeadPt);
++    _camHeadPt.y += HEAD_CENTRE_ABOVE_JOINT;
++  } else _camHeadPt.set(subj.position.x, footPy + ht * 0.7, subj.position.z);
++  _camHeadOff.subVectors(camPos, _camHeadPt);
++  const d = _camHeadOff.length();
++  if (d >= CAM_HEAD_CLEARANCE) return;
++  if (d < 1e-3) _camHeadOff.set(0, 1, 0); else _camHeadOff.divideScalar(d);
++  camPos.copy(_camHeadPt).addScaledVector(_camHeadOff, CAM_HEAD_CLEARANCE);
+ }
+ 
+ const isHuntTimeUp = () => (G.phase === 'survive' || G.phase === 'seek') && (G.t || 0) <= 0;
+@@ -7183,7 +7266,7 @@ function transformTo(rec) {
+     progression.spawnPoofVfx(centerOf(G.player));
+     if (!G.isTutorial) progression.recordAchievementStat('propsMorphed', 1);
+   }
+-  if (mobileControls) mobileControls.haptic('medium');
++  // (the morph haptic is disguise()'s single haptics.morph() call)
+   G.poofAt = performance.now(); G.poofPos = G.player.position.clone();
+   if (G.phase === 'survive') AI.emitSoundCue(G.player.position, quickMorph ? 7.2 : 10.0, 'poof', G.player);
+   if (KIT.props[rec.id]?.canFly) {
+@@ -7638,7 +7721,7 @@ function updateShots(dt) {
+                   G.lastPenalty = performance.now();
+                   if (G.isTutorial) {
+                     hint(`💡 Real ${KIT.props[h.object.userData.propRoot.id].label.toLowerCase()}! (Costs −2s in 5v5 — aim at the glowing 🎯 target!)`, 1600);
+-                    audio.wrong();
++                    audio.wrong(); haptics.wrongProp();
+                   } else {
+                     G.t = Math.max(0, G.t - penSec); G.wrong++;
+                     if (MP && MP.isLiveSession()) {
+@@ -7650,6 +7733,7 @@ function updateShots(dt) {
+                     if (tmEl) { tmEl.classList.remove('timer-pen-shake'); void tmEl.offsetWidth; tmEl.classList.add('timer-pen-shake'); }
+                     spawnDamagePopup(h.point, `−${penSec}s`, 'pen');
+                     hint(`Just a real ${KIT.props[h.object.userData.propRoot.id].label.toLowerCase()}! −${penSec}s`, 1100); audio.wrong();
++                    haptics.wrongProp();
+                   }
+                 }
+               }
+@@ -7814,6 +7898,8 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+     const curHpBefore = isPlayerVictim ? (G.hp ?? BASE_HIDER_HP) : (u.ai?.hp ?? BASE_HIDER_HP);
+     const willElim = curHpBefore - dmg <= 0;
+     if (!isBurnDot) audio.hitConfirm(G._hitStreak, willElim);
++    // Hit-confirm tick only for spray damage on a real hider; a soak gets its own heavy pattern below.
++    if (!isBurnDot && dmg > 0 && !willElim) haptics.hitConfirm();
+     if (!isBurnDot && genreKing && u.disguise) genreKing.onFakePlayerHit(ch, centerOf(ch));
+     spawnDamagePopup(centerOf(ch), willElim ? '💦 SOAKED!' : `-${dmg}`, willElim ? 'elim' : (dmg >= 10 ? 'crit' : ''));
+     if (progression && !G.isTutorial && customDmg == null) {
+@@ -7842,7 +7928,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+     const hb = $('hpBox'); hb.classList.remove('hit'); void hb.offsetWidth; hb.classList.add('hit');
+     const hu = $('hurt'); hu.classList.add('on'); clearTimeout(G.hurtTO); G.hurtTO = setTimeout(() => hu.classList.remove('on'), 95);
+     const isElimNow = remainingHp <= 0 || !!(fromNet && netOpts.netElim);
+-    if (!isBurnDot) haptics.takeHit(dmg >= 35 || isElimNow);
++    if (!isBurnDot && !isElimNow) haptics.takeHit(dmg >= 35);
+     if (matchFlow) matchFlow.onHiderHit(ch, shooterChar, isElimNow);
+     if (!fromNet && MP) MP.broadcastHit(ch, shooterChar, dmg, remainingHp, remainingHp <= 0);
+     if (!isElimNow) {
+@@ -7983,9 +8069,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+     progression.recordAchievementStat('spiritsSoaked', 1);
+     progression.awardTokens('soak_spirit', 20, `${elemSpec.icon} ${verbCap} ${vName}! +20 🪙`);
+   }
+-  if ((isPlayerShooter || isPlayerVictim) && mobileControls) {
+-    mobileControls.haptic('heavy');
+-  }
++  if (isPlayerShooter || isPlayerVictim) haptics.soak();
+   const sameTeamAsShooter = shooterChar?.userData?.actor?.team === G.player?.userData?.actor?.team;
+   pushFeed(elemSpec.icon, `${feedActorHtml(shooterChar, 'Seeker')} ${elemSpec.verb || 'soaked'} ${feedActorHtml(ch, 'Spirit')} (${escHtml(wasLabel)})`, sameTeamAsShooter ? 'soak' : 'warn');
+   audio.found(isPlayerVictim);
+@@ -8816,7 +8900,7 @@ const _camTryDir = new THREE.Vector3();
+ const _camTryDir2 = new THREE.Vector3();
+ const _camRayO = new THREE.Vector3();
+ function renderScene() {
+-  if (!mobilePerf || mobilePerf.shouldUpdateShadow(G.phase === 'menu')) {
++  if (!mobilePerf || mobilePerf.shouldUpdateShadow(isMenuPace())) {
+     sun.shadow.needsUpdate = true;
+   }
+   const usePost = composer && (!mobilePerf || mobilePerf.isPostProcessingEnabled());
+@@ -9167,7 +9251,10 @@ function stepFrame(dt, now) {
+       const camSubj = (G.spectating && G.specTarget) ? G.specTarget : p;
+       const su = camSubj.userData;
+       const basePy = (su.groundY || 0) + (su.specialY || 0);
+-      const footPy = basePy + (su.jy || 0);
++      // Soaked / bubbled / ghost / spectating views: the body can float above its ground line (a bubbled hider bobs
++      // ~0.35 m up), so frame the real body and keep the camera off its head (it used to clip into the hat).
++      const outView = G.mode === 'hide' && (G.spectating || G.ghost || Boolean(su.inBubbleCage) || Boolean(p.userData?.actor?.eliminated));
++      const footPy = outView ? Math.max(basePy + (su.jy || 0), camSubj.position.y) : basePy + (su.jy || 0);
+       const isFlyBird = isFlyingBirdChar(camSubj);
+       const ht = (su.propId || su.specialMode) ? (su.height || 1) : 1.4;
+       const dist = isFlyBird
+@@ -9217,7 +9304,7 @@ function stepFrame(dt, now) {
+               if (d > bestDist + 0.3) { bestDir = tryDir.clone(); bestDist = d; if (d >= 2.4) break; }
+             }
+           }
+-          want.copy(head).addScaledVector(bestDir, Math.max(0.38, bestDist));
++          want.copy(head).addScaledVector(bestDir, Math.max(outView ? 0.9 : 0.38, bestDist));
+         }
+       }
+       camera.position.lerp(want, Math.min(1, dt * (ch ? 25 : 14)));
+@@ -9227,6 +9314,7 @@ function stepFrame(dt, now) {
+         camera.position.x += Math.sin(now * 0.069) * shk3 * 0.16;
+         camera.position.y += Math.cos(now * 0.083) * shk3 * 0.14;
+       }
++      if (outView) keepCameraOffHead(camera.position, camSubj, footPy, ht);
+       camera.lookAt(camSubj.position.x, footPy + ht * (isFlyBird ? 0.58 : 0.7), camSubj.position.z);
+       // Smoothly fade player's own big disguise mesh when camera pulls tight inside corners
+       if (!G.spectating && p?.userData?.disguise) {
+@@ -9636,6 +9724,12 @@ function stepFrame(dt, now) {
+   updateWorldBeacons(now);
+ }
+ 
++// Menus, the outcome slam, halftime and results render at the 30 fps menu pace (cooler phones between rounds);
++// the end-of-match cinematic keeps the gameplay rate.
++function isMenuPace() {
++  return G.phase === 'menu' || (G.phase === 'end' && !endCinematic.isControllingCamera());
++}
++
+ function stepSim(steps = 1, dt = 0.04) {
+   for (let i = 0; i < steps; i++) {
+     simClockOffset += dt * 1000;
+@@ -9648,7 +9742,7 @@ function stepSim(steps = 1, dt = 0.04) {
+ function loop(rawNow) {
+   requestAnimationFrame(loop);
+   if (WORLD_BUILDING) { last = rawNow; return; }   // half-built world: keep showing the last frame
+-  if (mobilePerf && !mobilePerf.shouldRenderFrame(rawNow, G.phase === 'menu')) {
++  if (mobilePerf && !mobilePerf.shouldRenderFrame(rawNow, isMenuPace())) {
+     return;
+   }
+   const dt = Math.min(0.05, (rawNow - last) / 1000); last = rawNow;
+diff --git a/match_flow.css b/match_flow.css
+index 2e4f479..c941187 100644
+--- a/match_flow.css
++++ b/match_flow.css
+@@ -1147,3 +1147,133 @@
+   background: linear-gradient(180deg, #ffe08a, #f2b13a);
+   color: #3c2208;
+ }
++
++/* ==========================================================================
++ * Outcome slam (#outcomeSlam): the big title + reason that lands within 300 ms of every round end, held
++ * ~1.4 s before the halftime / results / end cinematic. Non-interactive (taps go through).
++ * ========================================================================== */
++#outcomeSlam {
++  position: fixed;
++  inset: 0;
++  z-index: 95;
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  pointer-events: none;
++  opacity: 0;
++  visibility: hidden;
++  background: radial-gradient(ellipse at center, rgba(20, 30, 20, 0.5) 0%, rgba(20, 30, 20, 0) 70%);
++  transition: opacity .2s ease, visibility 0s linear .2s;
++}
++#outcomeSlam.on {
++  opacity: 1;
++  visibility: visible;
++  transition: opacity .08s ease, visibility 0s;
++}
++#outcomeSlam .os-card {
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  gap: 4px;
++  max-width: min(92vw, 640px);
++  padding: 14px 28px 16px;
++  border-radius: 26px;
++  background: linear-gradient(180deg, #fff8ea, #ffe9bd);
++  border: 3px solid #fff;
++  box-shadow: 0 10px 40px rgba(30, 40, 20, 0.45), 0 4px 0 rgba(120, 80, 20, 0.35);
++  color: #33402f;
++  text-align: center;
++  transform: scale(1.6);
++}
++#outcomeSlam.on .os-card { animation: osSlam .32s cubic-bezier(0.2, 1.5, 0.4, 1) both; }
++#outcomeSlam.lose .os-card { background: linear-gradient(180deg, #f3f6fb, #d6e2f0); }
++#outcomeSlam .os-emoji { font-size: 40px; line-height: 1; }
++#outcomeSlam .os-kicker {
++  padding: 2px 12px;
++  border-radius: 999px;
++  background: #2f8f4c;
++  color: #fff;
++  font-family: var(--fd, 'Fredoka', system-ui, sans-serif);
++  font-weight: 700;
++  font-size: 13px;
++  letter-spacing: 0.12em;
++}
++#outcomeSlam.lose .os-kicker { background: #5b6b84; }
++#outcomeSlam .os-title {
++  margin: 0;
++  font-family: var(--fd, 'Fredoka', system-ui, sans-serif);
++  font-size: clamp(24px, 6vh, 40px);
++  line-height: 1.08;
++}
++#outcomeSlam .os-reason {
++  margin: 0;
++  font-weight: 800;
++  font-size: clamp(13px, 3.4vh, 17px);
++  line-height: 1.25;
++  color: #4d5a43;
++}
++#outcomeSlam .os-reason:empty { display: none; }
++@keyframes osSlam {
++  0% { transform: scale(1.6); opacity: 0; }
++  60% { transform: scale(0.96); opacity: 1; }
++  100% { transform: scale(1); opacity: 1; }
++}
++@media (prefers-reduced-motion: reduce) {
++  #outcomeSlam.on .os-card { animation: none; transform: none; }
++}
++
++/* ==========================================================================
++ * Results card unlock panel (#resultUnlockPanel): "NEW WORLD UNLOCKED" with the world thumbnail and
++ * "Play it now" (Classic), or "Level N". Lives in the card itself, so it is never hidden like the toasts.
++ * ========================================================================== */
++#result .result-unlock.hidden { display: none !important; }
++#result .result-unlock .ru-main {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  padding: 7px 10px;
++  border-radius: 14px;
++  background: linear-gradient(180deg, #fff3c4, #ffe08a);
++  border: 2px solid #f2b13a;
++  box-shadow: 0 3px 0 rgba(150, 100, 20, 0.28);
++  text-align: left;
++}
++#result .result-unlock .ru-thumb {
++  flex: 0 0 auto;
++  width: 76px;
++  height: 46px;
++  object-fit: cover;
++  border-radius: 9px;
++  border: 2px solid #fff;
++  background: #cfe3c0;
++}
++#result .result-unlock .ru-icon { flex: 0 0 auto; font-size: 28px; line-height: 1; }
++#result .result-unlock .ru-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
++#result .result-unlock .ru-kicker { font-size: 10.5px; font-weight: 900; letter-spacing: 0.08em; color: #8a5a10; }
++#result .result-unlock .ru-title {
++  font-family: var(--fd, 'Fredoka', system-ui, sans-serif);
++  font-size: 16px;
++  line-height: 1.1;
++  color: #3c2208;
++  white-space: nowrap;
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++#result .result-unlock .ru-sub {
++  font-size: 11px;
++  font-weight: 800;
++  color: #6b5a2a;
++  white-space: nowrap;
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++#result .result-unlock .ru-play {
++  flex: 0 0 auto;
++  min-height: 44px;
++  margin: 0 !important;
++  padding: 8px 14px !important;
++  font-size: 15px !important;
++  white-space: nowrap;
++}
++html.is-mobile-touch #result .card #resultUnlockPanel { grid-column: 1 !important; margin: 0 !important; }
++#app #result#result.quick-results #resultUnlockPanel { order: 4; }
+diff --git a/match_flow.js b/match_flow.js
+index 5e241d4..722e2a2 100644
+--- a/match_flow.js
++++ b/match_flow.js
+@@ -532,7 +532,7 @@ export function createMatchFlowManager(env = {}) {
+               `<span class="hf-hl-quote" id="halftimeHighlightQuote">“Round recap”</span>` +
+             `</div>` +
+             `<div class="rh-btn-row" style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">` +
+-              `<button type="button" class="hf-share-highlight-btn" id="btnHalftimePreviewClip" aria-label="Watch 9:16 clip" style="background:rgba(255,248,234,0.6);color:#3c4632;border:1.5px solid rgba(255,184,66,0.85);">▶️ Watch 9:16 Clip</button>` +
++              `<button type="button" class="hf-share-highlight-btn" id="btnHalftimePreviewClip" aria-label="Watch replay" style="background:rgba(255,248,234,0.6);color:#3c4632;border:1.5px solid rgba(255,184,66,0.85);">▶ Watch replay</button>` +
+               `<button type="button" class="hf-share-highlight-btn" id="btnHalftimeShareHighlight" aria-label="Share clip to TikTok or Shorts">🎬 Share Clip (TikTok / Shorts)</button>` +
+             `</div>` +
+           `</div>` +
+@@ -1953,7 +1953,8 @@ export function createMatchFlowManager(env = {}) {
+       );
+     }
+ 
+-    if (!payload.cinematicPlayed) {
++    // main.js plays the outcome sting at the whistle (outcome slam); only an un-cued finale plays it here.
++    if (!payload.cinematicPlayed && !payload.outcomeCuePlayed) {
+       if (seriesWon || seriesDraw) env.audio?.win?.();
+       else env.audio?.lose?.();
+     }
+@@ -1987,8 +1988,10 @@ export function createMatchFlowManager(env = {}) {
+       });
+     }
+     renderQuickResult(payload, won, mvpCards);
+-    if (won) env.audio?.win?.();
+-    else env.audio?.lose?.();
++    if (!payload.outcomeCuePlayed) {
++      if (won) env.audio?.win?.();
++      else env.audio?.lose?.();
++    }
+     clearChimeTimers();
+     return { isHalftime: false, seriesOver: true, quick: true, won };
+   }
+diff --git a/mobile_controls.js b/mobile_controls.js
+index f6d33cb..735cbdf 100644
+--- a/mobile_controls.js
++++ b/mobile_controls.js
+@@ -206,6 +206,11 @@ export function createMobileControlsManager(env = {}) {
+     return active;
+   }
+ 
++  function hapticsAvailable() {
++    const h = resolveHaptics();
++    return typeof h?.isSupported === 'function' ? Boolean(h.isSupported()) : true;
++  }
++
+   function haptic(kind = 'light') {
+     try {
+       const h = resolveHaptics();
+@@ -863,10 +868,14 @@ export function createMobileControlsManager(env = {}) {
+ 
+     const hapBtn = document.getElementById('qsBtnHaptics');
+     if (hapBtn) {
+-      hapBtn.dataset.active = hapticsOn ? '1' : '0';
+-      hapBtn.setAttribute('aria-pressed', hapticsOn ? 'true' : 'false');
++      // No backend (iOS web without the native bridge): say so instead of a toggle that does nothing.
++      const hapticsSupported = hapticsAvailable();
++      hapBtn.dataset.active = hapticsOn && hapticsSupported ? '1' : '0';
++      hapBtn.dataset.unsupported = hapticsSupported ? '0' : '1';
++      hapBtn.setAttribute('aria-pressed', hapticsOn && hapticsSupported ? 'true' : 'false');
++      hapBtn.setAttribute('aria-disabled', hapticsSupported ? 'false' : 'true');
+       const valEl = hapBtn.querySelector('.qs-pill-state');
+-      if (valEl) valEl.textContent = hapticsOn ? 'ON' : 'OFF';
++      if (valEl) valEl.textContent = hapticsSupported ? (hapticsOn ? 'ON' : 'OFF') : 'not supported';
+     }
+ 
+     // Sync active badge state on all Quick-Settings trigger pills
+@@ -1098,6 +1107,11 @@ export function createMobileControlsManager(env = {}) {
+       if (hapRow) {
+         hapRow.addEventListener('click', (e) => {
+           e.stopPropagation();
++          if (!hapticsAvailable()) {
++            syncQuickSettingsUI();
++            showQuickToast('📳 Haptics: not supported on this device');
++            return;
++          }
+           const h = resolveHaptics();
+           const on = h && typeof h.toggle === 'function' ? h.toggle() : true;
+           syncQuickSettingsUI();
+@@ -1400,7 +1414,8 @@ export function createMobileControlsManager(env = {}) {
+       const elemAttr =
+         (btn.dataset && btn.dataset.elemId) || env.G?.player?.userData?.elemGun || 'water';
+       try {
+-        resolveHaptics()?.fireGun?.(inTurret ? 'turret' : elemAttr);
++        // The press tick; held fire then pulses at the hold cadence from main.js playerFire.
++        resolveHaptics()?.fireGun?.(inTurret ? 'turret' : elemAttr, { press: true });
+       } catch (_) {
+         haptic('light');
+       }
+@@ -1718,11 +1733,8 @@ export function createMobileControlsManager(env = {}) {
+               ? e.target.closest('#btnSample, #btnFreeze, #btnInteract, .chip, .ht-pill, .sg-card')
+               : null;
+           if (t) {
+-            if (t.id === 'btnSample' || t.classList?.contains('chip')) {
+-              resolveHaptics()?.morph?.();
+-            } else {
+-              haptic('tap');
+-            }
++            // Morph taps (#btnSample, prop chips) buzz once from disguise() when the morph happens.
++            if (t.id !== 'btnSample' && !t.classList?.contains('chip')) haptic('tap');
+             const lookTarget = e.target.closest('.ht-pill, .sg-card');
+             if (lookTarget) {
+               startActionLookTracking(e, null);
+diff --git a/progression.js b/progression.js
+index 107957c..1bc05c3 100644
+--- a/progression.js
++++ b/progression.js
+@@ -1543,6 +1543,9 @@ export function createProgressionManager(env = {}) {
+   let matchTokCapNoticeShown = false;
+   let matchXpCapNoticeShown = false;
+   let lastMatchSummaryMeta = null;
++  // Level-ups and Level Road unlocks earned since the match started, shown inside the results card (P-3).
++  let matchUnlocks = { startLevel: 0, milestones: [] };
++  let unlocksGoToResults = false; // true while the match-end reward is paid: the results card announces level-ups
+   let lastFractionalSaveAt = 0;
+ 
+   const dom = {
+@@ -2201,6 +2204,7 @@ export function createProgressionManager(env = {}) {
+     matchTokCapNoticeShown = false;
+     matchXpCapNoticeShown = false;
+     lastMatchSummaryMeta = null;
++    matchUnlocks = { startLevel: state.level, milestones: [] };
+   }
+ 
+   function spawnHudToast(icon, titleText, subText = '', variantOrLevelUp = false) {
+@@ -2340,15 +2344,21 @@ export function createProgressionManager(env = {}) {
+ 
+     // Fire callbacks & celebratory HUD toasts for newly reached levels!
+     if (levelsGained > 0) {
++      matchUnlocks.milestones.push(...milestones);
++      // Toasts are hidden while the results card is up; the card's unlock panel announces these instead.
++      const resultsShowing = unlocksGoToResults
++        || (typeof document !== 'undefined' && Boolean(document.querySelector('#result.on')));
+       if (milestones.length > 0) {
+         playAchievementUnlockChime();
+         for (const m of milestones) {
+-          spawnHudToast(
+-            m.icon || '🌟',
+-            `🎉 Lv. ${m.level} Unlocked: ${m.title}!`,
+-            `${m.badge} · ${m.desc}`,
+-            'achievement'
+-          );
++          if (!resultsShowing) {
++            spawnHudToast(
++              m.icon || '🌟',
++              `🎉 Lv. ${m.level} Unlocked: ${m.title}!`,
++              `${m.badge} · ${m.desc}`,
++              'achievement'
++            );
++          }
+           if (m.kind === 'elemGun' && m.itemId) {
+             try { env.onElemGunUnlocked?.(m.itemId, m); } catch (_) { /* ignore */ }
+             try { env.onElemGunChanged?.(getActiveElemGun()); } catch (_) { /* ignore */ }
+@@ -2361,7 +2371,7 @@ export function createProgressionManager(env = {}) {
+         const subMsg = levelBonusTokens > 0
+           ? `+${levelBonusTokens} 🪙 Pouch · ${nextMaj ? `Next: ${nextMaj.icon} ${nextMaj.title} (Lv. ${nextMaj.level})` : 'Keep climbing!'}`
+           : (nextMaj ? `${nextMaj.level - state.level} Lv until ${nextMaj.icon} ${nextMaj.title} (Lv. ${nextMaj.level})!` : getRankTitleForLevel(state.level));
+-        spawnHudToast('⭐', `Level Up! Reached Lv. ${state.level}!`, subMsg, 'level-up');
++        if (!resultsShowing) spawnHudToast('⭐', `Level Up! Reached Lv. ${state.level}!`, subMsg, 'level-up');
+       }
+       try { env.onLevelChanged?.(state.level, milestones); } catch (_) { /* ignore */ }
+     }
+@@ -2548,7 +2558,13 @@ export function createProgressionManager(env = {}) {
+     if (charmBonusXp > 0) xpParts.push(`🍀 Lucky Charm +${charmBonusXp}`);
+     const subText = `+${totalXp} Spirit XP${xpParts.length ? ` (incl. ${xpParts.join(' · ')})` : ''}`;
+ 
+-    const res = awardTokens('series_finish', totalTok, title + streakTag, totalXp, { subText });
++    unlocksGoToResults = true;
++    let res;
++    try {
++      res = awardTokens('series_finish', totalTok, title + streakTag, totalXp, { subText });
++    } finally {
++      unlocksGoToResults = false;
++    }
+     // Ranked Trophy League delta (+18..+34 on win, +5 on draw, gentle -4..-10 on loss)
+     const prevLeague = getRankLeagueForTrophies(state.trophies || 0);
+     const perfBonus = Math.min(10, Math.floor((Number(eliminations) || 0) * 2 + (Number(heroRescues) || 0) * 4));
+@@ -3005,6 +3021,73 @@ export function createProgressionManager(env = {}) {
+     }
+   }
+ 
++  /**
++   * The "NEW WORLD UNLOCKED" / "Level N" panel inside the results card (#resultUnlockPanel, created on demand right
++   * before #resultRewardsSlot). Lists what this match unlocked; hidden when nothing was gained.
++   * opts.onPlayMap(mapId): when given, a world unlock gets a "Play it now" button.
++   */
++  function renderResultUnlocks(opts = {}) {
++    if (typeof document === 'undefined') return null;
++    const card = document.querySelector('#result .card');
++    if (!card) return null;
++    let panel = document.getElementById('resultUnlockPanel');
++    if (!panel) {
++      panel = document.createElement('div');
++      panel.id = 'resultUnlockPanel';
++      panel.className = 'result-unlock hidden';
++      const before = document.getElementById('resultRewardsSlot') || card.querySelector('.r-row');
++      if (before && before.parentNode === card) card.insertBefore(panel, before);
++      else card.appendChild(panel);
++    }
++    const gained = Math.max(0, state.level - (matchUnlocks.startLevel || state.level));
++    const ms = matchUnlocks.milestones.slice();
++    panel.innerHTML = '';
++    panel.classList.toggle('hidden', gained === 0 && ms.length === 0);
++    if (gained === 0 && ms.length === 0) return panel;
++
++    const el = (tag, cls, text) => {
++      const n = document.createElement(tag);
++      if (cls) n.className = cls;
++      if (text != null) n.textContent = text;
++      return n;
++    };
++    const world = ms.find((m) => m.kind === 'map' && m.mapId);
++    const main = el('div', `ru-main${world ? ' ru-world' : ''}`);
++    if (world) {
++      const img = el('img', 'ru-thumb');
++      img.alt = '';
++      img.decoding = 'async';
++      img.addEventListener('error', () => img.remove());
++      img.src = `assets/maps/${world.mapId}/overview.webp`;
++      main.appendChild(img);
++    } else {
++      main.appendChild(el('span', 'ru-icon', '⭐'));
++    }
++    const body = el('div', 'ru-body');
++    body.appendChild(el('span', 'ru-kicker', world ? '🗺️ NEW WORLD UNLOCKED' : `⭐ LEVEL UP${gained > 1 ? ` ×${gained}` : ''}`));
++    body.appendChild(el('b', 'ru-title', world ? `${world.icon || ''} ${world.title}`.trim() : `Level ${state.level}`));
++    const extras = ms.filter((m) => m !== world).map((m) => `${m.icon || '🌟'} ${m.title}`);
++    const nextMaj = getNextMajorUnlock(state.level);
++    const subTxt = extras.length
++      ? `Lv. ${state.level} · also unlocked: ${extras.join(', ')}`
++      : (world ? `Reached Lv. ${state.level}` : (nextMaj ? `Next: ${nextMaj.icon} ${nextMaj.title} at Lv. ${nextMaj.level}` : getRankTitleForLevel(state.level)));
++    body.appendChild(el('span', 'ru-sub', subTxt));
++    main.appendChild(body);
++    if (world && typeof opts.onPlayMap === 'function') {
++      const btn = el('button', 'btn primary ru-play', '▶ Play it now');
++      btn.type = 'button';
++      btn.id = 'btnPlayUnlockedMap';
++      btn.dataset.map = world.mapId;
++      btn.addEventListener('click', (e) => {
++        e.stopPropagation();
++        opts.onPlayMap(world.mapId);
++      });
++      main.appendChild(btn);
++    }
++    panel.appendChild(main);
++    return panel;
++  }
++
+   // ============================================================
+   // 3D Character Hat Attachment & Custom Poof VFX
+   // ============================================================
+@@ -4388,6 +4471,12 @@ export function createProgressionManager(env = {}) {
+     },
+     recordSeriesOutcome,
+     renderResultSummary,
++    renderResultUnlocks,
++    // What this match unlocked so far: { levelsGained, milestones: [{ kind, level, title, mapId?, itemId? }] }.
++    getMatchUnlocks: () => ({
++      levelsGained: Math.max(0, state.level - (matchUnlocks.startLevel || state.level)),
++      milestones: matchUnlocks.milestones.map((m) => ({ ...m })),
++    }),
+     // XP and tokens earned in the match so far (the Quick results line).
+     getMatchSessionGains: () => ({ xp: matchSessionXp, tokens: matchSessionTokens }),
+     getProfile: () => state,
+diff --git a/viral_highlights.js b/viral_highlights.js
+index aa00f57..6cc003c 100644
+--- a/viral_highlights.js
++++ b/viral_highlights.js
+@@ -1299,8 +1299,9 @@ export function createViralHighlightsManager(env = {}) {
+     return cv;
+   }
+ 
++  // The 720x1280 composite only feeds the recorder: no recorder, no per-frame canvas work.
+   function onAfterRenderFrame() {
+-    if (!playingHighlight) return;
++    if (!playingHighlight || !highlightRecorder) return;
+     compositeSocialFrame(currentReplayUNorm);
+   }
+ 
+@@ -3661,15 +3662,17 @@ export function createViralHighlightsManager(env = {}) {
+     if (!silent) playReplaySfx('start');
+ 
+     // Pose frame 0, render & composite onto 720x1280 socialCanvas BEFORE starting MediaRecorder
++    // (composited only when a recorder can run: the canvas exists to be recorded).
++    const canRecord = hasDOM && typeof MediaRecorder !== 'undefined';
+     if (initCam) {
+       updateHighlightCamera(0, initCam, env.THREE);
+       triggerLiveSceneRender();
+-      if (!compositedThisFrame) compositeSocialFrame(0);
+-    } else {
++      if (canRecord && !compositedThisFrame) compositeSocialFrame(0);
++    } else if (canRecord) {
+       compositeSocialFrame(0);
+     }
+ 
+-    const recording = startSocialHighlightRecorder();
++    const recording = canRecord && startSocialHighlightRecorder();
+ 
+     // Wall-clock backup ticker so replay advances smoothly even if caller loop pauses
+     let prevWallMs = Date.now();
+@@ -3689,7 +3692,7 @@ export function createViralHighlightsManager(env = {}) {
+         const stillGoing = updateHighlightCamera(wallDt, cam, env.THREE, true);
+         if (stillGoing) {
+           triggerLiveSceneRender();
+-          if (!compositedThisFrame) compositeSocialFrame(currentReplayUNorm);
++          if (highlightRecorder && !compositedThisFrame) compositeSocialFrame(currentReplayUNorm);
+         }
+       }
+     }, 45);

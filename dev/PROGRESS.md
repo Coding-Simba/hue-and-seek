@@ -63,12 +63,25 @@ Verified results (headless Chromium, phone viewport, offline/AI matches):
 
 1. **CS3b — Quick rules** (3/5 soak win rule, systems off, fairness preset, plaza arena, tuning): see
    [workflows/next-quick-mode.js](workflows/next-quick-mode.js).
-   **Paused mid-way (2026-12-10).** The unfinished, unverified CS3b edits (9 files: ai_brains, audio, elemental_guns, genre_king,
-   hider_tricks, hue_layer, main, quick_mode, seeker_gadgets) are saved as [wip/cs3b-partial.patch](wip/cs3b-partial.patch); the
-   committed code stays at the verified CS3a state. To pick it up: `git apply dev/wip/cs3b-partial.patch`, then finish and test
-   CS3b (cache-version bumps for those modules are not done yet).
+   **Paused (2026-12-13), see "Paused parallel build" below.**
 2. **CS4** core HUD & feel, **CS5** round-end moments/haptics/results, **CS6** boot/perf wins, sw.js precache + CACHE_NAME bump, README alignment.
 3. Final adversarial review, full runtime verification, push.
+
+## Paused parallel build (2026-12-13)
+
+CS3b, CS4, CS5 and CS6 were being built at the same time, each in its own worktree from `bcaaa20`, when the work was paused. The
+committed game code on this branch is still the verified CS3a state. Each set's work is saved in `dev/wip/`:
+
+| Set | File | State |
+|---|---|---|
+| CS3b Quick rules | [wip/cs3b-partial.patch](wip/cs3b-partial.patch) | Unfinished, unverified (12 files incl. new `dev/test/quickrules.js`). The agent was mid-way through AI tuning: its last edit set `botWarmupSec 3` and `botDifficulty 0.7` in `quick_mode.js` as an experiment, not a decision. |
+| CS4 Core HUD & feel | [wip/cs4-partial.patch](wip/cs4-partial.patch) | Unfinished, unverified (new `core_hud.js`, `core_hud.css`, `disguise_spot.js`). |
+| CS5 Round-end moments | [wip/cs5-partial.patch](wip/cs5-partial.patch) | Unfinished, unverified. |
+| CS6 Boot/perf/PWA/docs | [wip/cs6-done.patch](wip/cs6-done.patch) | Committed by its agent (all 6 items, plus `dev/test/swcheck.js`); the agent's own test report was not returned, so re-run the smokes and `swcheck.js` after merging. |
+
+To resume: for each set, `git worktree add ../hs-<set> -b wip/<set> bcaaa20`, then `git apply --index dev/wip/<set>-partial.patch`
+(CS6: `git am dev/wip/cs6-done.patch`), finish and test, then merge the four branches into this one, bump every changed module's
+`?v=` once at all import sites (the sets deliberately did not), re-check `sw.js` with `node dev/test/swcheck.js`, and delete `dev/wip/`.
 
 ## Known gaps / notes from the implementers
 - Two players who press Play more than a few seconds apart still land in separate AI matches (join-in-progress is still open).

@@ -1,14 +1,12 @@
 diff --git a/ai_brains.js b/ai_brains.js
-index 3411be2..4be710c 100644
+index 3411be2..0e3260c 100644
 --- a/ai_brains.js
 +++ b/ai_brains.js
-@@ -22,10 +22,24 @@
-  *    recovery, and real-movement progress watchdogs on every state.
+@@ -23,9 +23,23 @@
   */
  
--import { HUE_RULES, paintSuspicionBoost } from './hue_layer.js?v=5';
-+import { HUE_RULES, paintSuspicionBoost } from './hue_layer.js?v=6';
-+import { isQuickMatch, QUICK_RULES } from './quick_mode.js?v=2';
+ import { HUE_RULES, paintSuspicionBoost } from './hue_layer.js?v=5';
++import { isQuickMatch, QUICK_RULES } from './quick_mode.js?v=1';
  
  export const TEAM_SIZE = 5;
  
@@ -37,7 +35,7 @@ index 3411be2..4be710c 100644
      const G = env.G;
      const hunt = Math.max(1, Number(G.huntDuration) || 110);
      const elapsed = clamp(hunt - (Number(G.t) || 0), 0, hunt);
-@@ -355,6 +371,41 @@ export function createAIManager(env) {
+@@ -355,6 +371,44 @@ export function createAIManager(env) {
      return soaked > expected + 0.35 ? 0.25 : 1;
    }
  
@@ -56,30 +54,33 @@ index 3411be2..4be710c 100644
 +    rec[term] = (rec[term] || 0) + amount;
 +  }
 +
-+  // The dominant tell behind a soak: the shooter's own reading first, else every bot seeker's combined ('' if none).
-+  function getSpottedReason(h, shooter = null) {
-+    const dominant = (recs) => {
-+      const tot = {};
-+      for (const rec of recs) {
-+        if (!rec) continue;
-+        for (const k of Object.keys(rec)) tot[k] = (tot[k] || 0) + rec[k];
-+      }
-+      let best = '', bestW = 0;
-+      for (const k of Object.keys(tot)) if (tot[k] > bestW) { bestW = tot[k]; best = k; }
-+      return best;
-+    };
-+    const own = shooter?.userData?.ai?.susWhy?.get(h);
-+    if (own) {
-+      const r = dominant([own]);
-+      if (r) return r;
++  function dominantTerm(recs) {
++    const tot = {};
++    for (const rec of recs) {
++      if (!rec) continue;
++      for (const k of Object.keys(rec)) tot[k] = (tot[k] || 0) + rec[k];
 +    }
-+    return dominant((env.G.allSeekers || []).map((sk) => sk?.userData?.ai?.susWhy?.get(h)));
++    let best = '', bestW = 0;
++    for (const k of Object.keys(tot)) if (tot[k] > bestW) { bestW = tot[k]; best = k; }
++    return best;
++  }
++
++  // What gave a hider away: the tell behind the FIRST bot lock-on (suspicion reaching 1.0 — taken then, so the
++  // spray slide and scramble of the chase that follows don't drown it out), else everything the bots noticed.
++  function getSpottedReason(h) {
++    let first = null;
++    for (const sk of (env.G.allSeekers || [])) {
++      const rec = sk?.userData?.ai?.spotWhy?.get(h);
++      if (rec && (!first || rec.t < first.t)) first = rec;
++    }
++    if (first) return first.term;
++    return dominantTerm((env.G.allSeekers || []).map((sk) => sk?.userData?.ai?.susWhy?.get(h)));
 +  }
 +
    function nearestWellFor(ch) {
      const wells = env.getWells ? env.getWells() : [];
      let best = null, bd = Infinity;
-@@ -1005,8 +1056,8 @@ export function createAIManager(env) {
+@@ -1005,8 +1059,8 @@ export function createAIManager(env) {
          rot: rand(0, Math.PI * 2),
        });
      }
@@ -90,7 +91,7 @@ index 3411be2..4be710c 100644
    }
  
    // Builds and caches a rich per-map 3D exploration node graph covering:
-@@ -1281,8 +1332,8 @@ export function createAIManager(env) {
+@@ -1281,8 +1335,8 @@ export function createAIManager(env) {
  
      TEAM_INTEL.navGraphMapId = mapId;
      TEAM_INTEL.navGraphSig = sig;
@@ -101,7 +102,7 @@ index 3411be2..4be710c 100644
    }
  
    // Discovers snug behind-house / rear-eave / side-alley hiding tucks (0.9m..1.6m from walls, occluded from plaza)
-@@ -1419,8 +1470,8 @@ export function createAIManager(env) {
+@@ -1419,8 +1473,8 @@ export function createAIManager(env) {
      }
  
      TEAM_INTEL.backyardHideMapId = mapId;
@@ -112,7 +113,7 @@ index 3411be2..4be710c 100644
    }
  
    // --------------------------------------------------------------------------
-@@ -1529,6 +1580,7 @@ export function createAIManager(env) {
+@@ -1529,6 +1583,7 @@ export function createAIManager(env) {
          const tz = sp.triggerZ ?? sp.z;
          if (isBlacklistedSpot(tx, tz)) continue;
          const ty = sp.triggerY ?? sp.groundY ?? sp.y ?? env.groundHeightAt(tx, tz);
@@ -120,7 +121,7 @@ index 3411be2..4be710c 100644
          const safety = approxSeekerSafety(tx, tz);
          let score = 7.2 + safety - peerPenalty(tx, tz) + rand(0, 1.8);
          if (ai.style === 'special') score += 4.5;
-@@ -1576,6 +1628,7 @@ export function createAIManager(env) {
+@@ -1576,6 +1631,7 @@ export function createAIManager(env) {
        if (!KIT.props[sl.id]) continue;
        if (isBlacklistedSpot(sl.x, sl.z)) continue;
        const sy = typeof sl.y === 'number' ? sl.y : env.groundHeightAt(sl.x, sl.z);
@@ -128,7 +129,7 @@ index 3411be2..4be710c 100644
        const safety = approxSeekerSafety(sl.x, sy);
        const inRoom = env.ENTER.length ? env.whereIs(sl.x, sl.z, sy) : null;
        const dMe = Math.hypot(sl.x - h.position.x, sl.z - h.position.z);
-@@ -1627,6 +1680,7 @@ export function createAIManager(env) {
+@@ -1627,6 +1683,7 @@ export function createAIManager(env) {
        if (!isWalkableSafe(tx, tz, refY, (pd.radius || 0.45) * 0.85)) continue;
        const ty = env.groundHeightAt(tx, tz, refY);
        if (Math.abs(ty - refY) > 0.45) continue;
@@ -136,7 +137,7 @@ index 3411be2..4be710c 100644
        const safety = approxSeekerSafety(tx, tz);
        const dMe = Math.hypot(tx - h.position.x, tz - h.position.z);
        let score = 5.4 + safety - peerPenalty(tx, tz) - (emergency ? dMe * 0.4 : dMe * 0.05) + rand(0, 1.4);
-@@ -1723,6 +1777,7 @@ export function createAIManager(env) {
+@@ -1723,6 +1780,7 @@ export function createAIManager(env) {
      for (const c of candidates) {
        const dMe = Math.hypot(c.x - h.position.x, c.z - h.position.z);
        if (dMe < 7.2 || dMe > 34) continue;
@@ -144,7 +145,7 @@ index 3411be2..4be710c 100644
  
        const ux = (c.x - h.position.x) / dMe, uz = (c.z - h.position.z) / dMe;
        const alignAway = ux * ax + uz * az;
-@@ -1782,7 +1837,8 @@ export function createAIManager(env) {
+@@ -1782,7 +1840,8 @@ export function createAIManager(env) {
      const frac = clamp(curHp / prevMax, 0.15, 1);
      if (!env.disguise(h, propId)) return false;
      const def = KIT.props[propId];
@@ -154,7 +155,7 @@ index 3411be2..4be710c 100644
      ai.hp = frac * ai.maxHp;
      ai.transformCd = (env.G.phase === 'hide' || env.G.phase === 'ready') ? 0.25 : 2.5;
      ai.poofAt = getNow();
-@@ -1815,8 +1871,8 @@ export function createAIManager(env) {
+@@ -1815,8 +1874,8 @@ export function createAIManager(env) {
        escapeReplanT: 0,
        compromisedPropId: null,
        unseenT: 0,
@@ -165,7 +166,7 @@ index 3411be2..4be710c 100644
        lastHitAt: -1e9,
        transformCd: 0,
        stillT: rand(0, 5),
-@@ -1929,9 +1985,11 @@ export function createAIManager(env) {
+@@ -1929,9 +1988,11 @@ export function createAIManager(env) {
      const now = getNow();
      ai.transformCd = Math.max(0, (ai.transformCd || 0) - dt);
  
@@ -180,7 +181,7 @@ index 3411be2..4be710c 100644
      }
  
      const hc = env.centerOf(h);
-@@ -2189,8 +2247,9 @@ export function createAIManager(env) {
+@@ -2189,8 +2250,9 @@ export function createAIManager(env) {
        ai.stillT = (ai.stillT || 0) + dt;
  
        // The same forced "spirit giggle" rhythm human hiders live with (every 35s), wherever the seekers are.
@@ -191,7 +192,15 @@ index 3411be2..4be710c 100644
          ai.giggleT = 35.0;
          env.ripple(h.position, 1.3);
          emitSoundCue(h.position, 17.5, 'chime', h);
-@@ -2936,6 +2995,9 @@ export function createAIManager(env) {
+@@ -2562,6 +2624,7 @@ export function createAIManager(env) {
+ 
+     const evaluateVisualProp = (key, getPosFn, posNow, propId, rotY, height, isSpecialSpot = false, isAliveFn = null) => {
+       if (!posNow || ai.checked.has(key)) return;
++      if (!inPlayArea(posNow.x, posNow.z, posNow.y)) return; // never walk a seeker into the ⚡ Quick boundary
+       const d = Math.hypot(posNow.x - ai.sc.x, posNow.z - ai.sc.z);
+       if (d > ai.sr) return;
+       const dy = Math.abs((posNow.y || 0) - (ai.sc.y || s.userData.groundY || 0));
+@@ -2936,6 +2999,9 @@ export function createAIManager(env) {
      let maxPlayerSus = 0;
      let highestTarget = null, highestSus = 0, canSeeTarget = false;
      const paceGov = paceGovernor();
@@ -201,7 +210,7 @@ index 3411be2..4be710c 100644
  
      const allHList = env.G.allHiders || [];
      for (let hIdx = 0; hIdx < allHList.length; hIdx++) {
-@@ -2995,6 +3057,8 @@ export function createAIManager(env) {
+@@ -2995,6 +3061,8 @@ export function createAIManager(env) {
        const justRotated = h === env.G.player && (env.G.rotatedT || 0) > 0;
  
        let rate = 0;
@@ -210,7 +219,7 @@ index 3411be2..4be710c 100644
        const kitRef = env.getKit ? env.getKit() : null;
        const isAnimalDisguise = !!(hu.propId && kitRef?.props?.[hu.propId]?.isAnimal);
        if (canSee) {
-@@ -3002,9 +3066,12 @@ export function createAIManager(env) {
+@@ -3002,9 +3070,12 @@ export function createAIManager(env) {
          const focus = dist < 9.5 ? 1.55 : 1.0;
          if (!hu.propId && !hu.specialMode) {
            rate = 4.2 * (0.4 + close);
@@ -223,7 +232,7 @@ index 3411be2..4be710c 100644
            const canFlyBird = !!kitRef?.props?.[hu.propId]?.canFly;
            const animalSprinting = (hu.spd || 0) > 4.65;
            const animalIndoors = !!(env.ENTER.length && env.whereIs(h.position.x, h.position.z, hu.groundY || 0));
-@@ -3015,8 +3082,10 @@ export function createAIManager(env) {
+@@ -3015,8 +3086,10 @@ export function createAIManager(env) {
            else rate = (hasHerdNearby ? 0.075 : 0.21) * (0.35 + close) * focus;
          } else if (isMoving || isJumping) {
            rate = (isJumping ? 3.8 : 2.35) * (0.35 + close) * focus;
@@ -234,7 +243,7 @@ index 3411be2..4be710c 100644
          } else {
            const natural = env.SLOTS.some((q) =>
              q.id === hu.propId &&
-@@ -3025,11 +3094,15 @@ export function createAIManager(env) {
+@@ -3025,11 +3098,15 @@ export function createAIManager(env) {
            );
            const hasTwin = env.realProps.some((r) => r.id === hu.propId && r.pos.distanceTo(h.position) < (isAnimalDisguise ? 9.5 : 4.2));
            let odd = natural ? 0.018 : hasTwin ? (isAnimalDisguise ? 0.035 : 0.13) : (isAnimalDisguise ? 0.18 : 0.38);
@@ -250,7 +259,7 @@ index 3411be2..4be710c 100644
            }
  
            // Private fugitive prop knowledge ONLY (personally spotted or <=18m vocal callout — NO global telepathy!)
-@@ -3040,16 +3113,36 @@ export function createAIManager(env) {
+@@ -3040,21 +3117,45 @@ export function createAIManager(env) {
            // Faded paint gives a disguise away: the paler the prop, the faster it draws the eye.
            odd += paintSuspicionBoost(hu.hue);
            rate = (justRotated ? 0.9 : odd) * close * focus;
@@ -288,7 +297,16 @@ index 3411be2..4be710c 100644
        }
  
        const prevSus = ai.susMap.get(h) || 0;
-@@ -3094,6 +3187,10 @@ export function createAIManager(env) {
+       const nextSus = clamp(prevSus + (rate > 0.014 ? rate * dt : -0.12 * dt), 0, 1.25);
+       ai.susMap.set(h, nextSus);
++      if (quick && prevSus < 1 && nextSus >= 1 && ai.susWhy && ai.susWhy.has(h)) {
++        if (!ai.spotWhy) ai.spotWhy = new Map();
++        if (!ai.spotWhy.has(h)) ai.spotWhy.set(h, { term: dominantTerm([ai.susWhy.get(h)]), t: now });
++      }
+ 
+       if (h === env.G.player) maxPlayerSus = nextSus;
+ 
+@@ -3094,6 +3195,10 @@ export function createAIManager(env) {
          const maxEarshot = ev.radius * (ai.earshotMul || 1) * steamMul;
          const d = s.position.distanceTo(ev.pos);
          if (d > maxEarshot) continue;
@@ -299,7 +317,7 @@ index 3411be2..4be710c 100644
  
          if (!bestEv || ev.priority > bestEv.priority || (ev.priority === bestEv.priority && d < bestEvDist)) {
            bestEv = ev;
-@@ -3483,7 +3580,7 @@ export function createAIManager(env) {
+@@ -3483,7 +3588,7 @@ export function createAIManager(env) {
              ai.sprayT += dt;
              const approachStalled = checkProgressStalled(s, ai, dt, 1.5, 0.60);
              if (ai.sprayT > 2.5 || approachStalled) {
@@ -308,7 +326,7 @@ index 3411be2..4be710c 100644
                ai.cand.done = true;
              }
            } else {
-@@ -3508,7 +3605,10 @@ export function createAIManager(env) {
+@@ -3508,7 +3613,10 @@ export function createAIManager(env) {
              }
  
              ai.sprayT += dt;
@@ -320,7 +338,7 @@ index 3411be2..4be710c 100644
                ai.shootCd -= dt;
                if (ai.shootCd <= 0) {
                  ai.shootCd = 0.12;
-@@ -3665,5 +3765,6 @@ export function createAIManager(env) {
+@@ -3665,5 +3773,6 @@ export function createAIManager(env) {
      updateSeekerBot,
      setDifficulty,
      getDifficulty,
@@ -362,15 +380,210 @@ index 91c9eb3..0264aa8 100644
    get onHeartbeatPulse() { return registerHeartbeatPulse; },
    set onHeartbeatPulse(fn) { directHeartbeatCb = typeof fn === 'function' ? fn : null; },
    getContext: () => { if (!ac) unlock(); else if (!muted && ac.state === 'suspended' && !document.hidden) ac.resume().catch(() => {}); return ac; },
+diff --git a/dev/test/quickrules.js b/dev/test/quickrules.js
+new file mode 100644
+index 0000000..6176f83
+--- /dev/null
++++ b/dev/test/quickrules.js
+@@ -0,0 +1,189 @@
++// Quick rules acceptance checks (CS3b): headless, offline, rendering disabled; the sim is fast-forwarded with
++// __hs.stepSim. Prints one JSON line; "ok" is true when every check passes.
++// Usage: node quickrules.js [--port 8777]
++//  1. Quick hide round (player idle-disguised): plaza arena (radius 17, ≥ 8 free slots, nobody outside it,
++//     stairs/rooms/rides blocked), spawn near ≥ 3 copyable props, uniform 140 HP, water-only seekers, no bubble
++//     cage, no world events / Frenzy / Fever / Overdrive, the 0:10 giggle and the 8 s sting, and the results
++//     reason line of the 3-of-5 rule.
++//  2. Quick seek round: water only (no element switch, no Splash Bomb), heat arc never on even right next to a
++//     hider, and the round ends at the 3rd soak with "Seekers soaked 3/5 in 0:SS".
++//  3. Classic round afterwards: full map, Classic timings and bot HP, no ring, stairs open.
++const { chromium } = require('playwright');
++
++const argv = process.argv.slice(2);
++const arg = (k, d) => { const i = argv.indexOf('--' + k); return i >= 0 ? argv[i + 1] : d; };
++const PORT = arg('port', '8777');
++const BASE = `http://127.0.0.1:${PORT}/index.html`;
++
++async function openGame(browser, out) {
++  const ctx = await browser.newContext({ viewport: { width: 915, height: 412 }, isMobile: true, hasTouch: true });
++  await ctx.addInitScript(() => { try { localStorage.setItem('hs_analytics_optout', '1'); } catch (e) {} });
++  await ctx.route(/firestore\.googleapis|identitytoolkit|securetoken/, (r) => r.abort());
++  const page = await ctx.newPage();
++  page.on('pageerror', (e) => out.errors.push(String(e.message).slice(0, 200)));
++  await page.goto(`${BASE}?notut=1&quick=1&lobby=qr${Math.floor(Math.random() * 1e6)}`, { waitUntil: 'load' });
++  await page.waitForFunction(() => window.__hs && window.__hs.READY, null, { timeout: 150000, polling: 250 });
++  await ctx.setOffline(true);
++  await page.evaluate(() => { const r = window.__hs.renderer; r.render = () => {}; r.clear = () => {}; });
++  return { ctx, page };
++}
++
++// Steps the sim ~1 s per call and folds every sample into `acc` (in the page) until the results screen shows.
++async function runToResults(page) {
++  for (let i = 0; i < 90; i++) {
++    const done = await page.evaluate(() => {
++      const h = window.__hs; const G = h.G; const a = window.__qr;
++      for (let k = 0; k < 10 && !G.over; k++) {
++        h.stepSim(3, 1 / 30);
++        const all = [...(G.allHiders || []), ...(G.allSeekers || [])];
++        for (const c of all) {
++          if (c.userData.actor.eliminated) continue;
++          a.maxR = Math.max(a.maxR, Math.hypot(c.position.x, c.position.z));
++        }
++        a.maxCages = Math.max(a.maxCages, h.genreKing.getActiveBubbleCages().length);
++        if (h.worldEvents.isOvertime()) a.overtime = true;
++        if (h.genreKing.isOverdriveActive()) a.overdrive = true;
++        if (h.audio.isFeverTime()) a.fever = true;
++        const fb = document.getElementById('feverBanner');
++        if (fb && !fb.classList.contains('hidden')) a.banners.add(fb.textContent.trim());
++        const arc = document.getElementById('crossHeatArc');
++        if (arc && !arc.classList.contains('hidden')) a.heatShown = true;
++        if (arc && arc.dataset.temp && arc.dataset.temp !== 'none') a.heatTemps.add(arc.dataset.temp);
++        const meta = document.getElementById('htTauntMeta');
++        if (meta && G.phase === 'survive') a.giggleMeta.add(meta.textContent.trim());
++        if (a.nextHook) a.nextHook();
++      }
++      return document.getElementById('result').classList.contains('on');
++    });
++    if (done) break;
++    await page.waitForTimeout(40);
++  }
++  return page.evaluate(() => {
++    const h = window.__hs; const G = h.G; const a = window.__qr;
++    return {
++      maxR: Math.round(a.maxR * 100) / 100, maxCages: a.maxCages, overtime: !!a.overtime, overdrive: !!a.overdrive, fever: !!a.fever,
++      banners: [...a.banners], heatShown: !!a.heatShown, heatTemps: [...a.heatTemps], giggleMeta: [...a.giggleMeta],
++      found: G.found, title: document.getElementById('rTitle').textContent, reason: document.getElementById('rSub').textContent,
++      spottedReason: G.spottedReason || '', playerSoaked: !!G.player?.userData?.actor?.eliminated,
++      results: document.getElementById('result').classList.contains('on'),
++    };
++  });
++}
++
++const freshAcc = () => { window.__qr = { maxR: 0, maxCages: 0, banners: new Set(), heatTemps: new Set(), giggleMeta: new Set(), nextHook: null }; };
++
++async function hideRound(page, out) {
++  await page.evaluate(freshAcc);
++  out.hide = await page.evaluate(() => {
++    const h = window.__hs; const G = h.G; const KIT = h.KIT;
++    h.startHide(h.MP.buildInstantLocalRoster('hide', 'meadow', 'auto', 'water', 'quick'));
++    const p = G.player;
++    const copyable = h.realProps.filter((r) => { const d = KIT.props[r.id]; return d && !d.isAnimal && !d.canFly && Math.hypot(r.pos.x - p.position.x, r.pos.z - p.position.z) <= 3.6; });
++    // Idle-disguised as the nearest copyable prop.
++    copyable.sort((a, b) => Math.hypot(a.pos.x - p.position.x, a.pos.z - p.position.z) - Math.hypot(b.pos.x - p.position.x, b.pos.z - p.position.z));
++    if (copyable[0]) h.disguise(p, copyable[0].id);
++    const wellBucket = (h.meadowExpansion.interactSpots || []).find((s) => s.id === 'mb_well_down');
++    let wellOffered = null;
++    if (wellBucket) {
++      const save = p.position.clone();
++      p.position.set(wellBucket.x, 0, wellBucket.z);
++      const it = h.ACTIVE_MAP.getNearbyInteraction(p, G);
++      wellOffered = !!(it && it.kind === 'ride_path');
++      p.position.copy(save);
++    }
++    const ring = h.scene.getObjectByName('quickArenaRing');
++    return {
++      quick: h.quick.isQuickMatch(), mapRadius: h.mapRadius, freeSlots: G.quickArenaFreeSlots, spawnCopyable: copyable.length,
++      hiderMaxHp: (G.allHiders || []).map((c) => (c === G.player ? G.maxHp : c.userData.ai.maxHp)),
++      seekerGuns: (G.allSeekers || []).map((s) => s.userData.elemGun), ringVisible: !!(ring && ring.visible),
++      blocked: { outside: h.blockedAt(16.9, 0, 0.3, 0), eastStairs: h.blockedAt(11.5, -8.8, 0.3, 0) },
++      wellBucketOffered: wellOffered, hudWorld: document.getElementById('hudWorld').textContent,
++    };
++  });
++  Object.assign(out.hide, await runToResults(page));
++  const H = out.hide;
++  const bad = (m) => out.notes.push(`hide: ${m}`);
++  if (!H.quick) bad('not a quick match');
++  if (H.mapRadius !== 17 || !H.ringVisible) bad('arena radius/ring missing');
++  if (!(H.freeSlots >= 8)) bad(`only ${H.freeSlots} free slots in the arena`);
++  if (!(H.spawnCopyable >= 3)) bad(`spawned near ${H.spawnCopyable} copyable props`);
++  if (H.hiderMaxHp.some((v) => v !== 140)) bad('hider HP not uniform 140');
++  if (H.seekerGuns.some((g) => g !== 'water')) bad('a seeker has a non-water gun');
++  if (!H.blocked.outside || !H.blocked.eastStairs) bad('arena boundary / cellar stairs not blocked');
++  if (H.wellBucketOffered) bad('well bucket ride offered in the arena');
++  if (H.maxR > 17.05) bad(`someone left the arena (r=${H.maxR})`);
++  if (H.maxCages > 0) bad('bubble cage appeared');
++  if (H.overtime || H.overdrive || H.fever) bad('Frenzy/Overdrive/Fever ran');
++  if (H.banners.some((b) => !/Final 8 seconds/.test(b))) bad(`unexpected banner ${H.banners}`);
++  if (!H.banners.some((b) => /Final 8 seconds/.test(b))) bad('no 8 s sting banner');
++  if (!H.playerSoaked && !H.giggleMeta.includes('Giggled')) bad('no 0:10 giggle on the hider HUD');
++  if (!H.results) bad('results not reached');
++  if (!/^(Hiders win — \d of 5 unseen at the whistle|Seekers soaked 3\/5 in 0:\d\d)/.test(H.reason)) bad(`reason line "${H.reason}"`);
++  if (H.playerSoaked && !/You were spotted: \S/.test(H.reason)) bad('soaked hider without a spotted reason');
++  if (H.found > 3) bad(`round went on after the 3rd soak (found ${H.found})`);
++  if (!/Bots: Gentle/.test(H.hudWorld)) bad('HUD does not say Bots: Gentle');
++}
++
++async function seekRound(page, out) {
++  await page.evaluate(freshAcc);
++  out.seek = await page.evaluate(() => {
++    const h = window.__hs; const G = h.G;
++    h.startSeek(h.MP.buildInstantLocalRoster('seek', 'meadow', 'auto', 'water', 'quick'));
++    const before = h.elementalGuns.getCurrentElement();
++    h.elementalGuns.cycleElement(1, { silent: true });
++    const bomb = document.getElementById('btnGadgetBomb');
++    // Once the hunt runs: stand 2.5 m from a living hider and look at it (the heat arc would be "hot" in Classic),
++    // then soak hiders one by one.
++    const a = window.__qr;
++    a.nextHook = () => {
++      if (G.phase !== 'seek' || G.over) return;
++      const tgt = (G.allHiders || []).find((c) => !c.userData.actor.eliminated);
++      if (!tgt) return;
++      if (a.bombRes === undefined) a.bombRes = !!h.seekerGadgets.useSplashBomb(G.player);
++      const p = G.player;
++      p.position.set(tgt.position.x + 2.5, tgt.position.y, tgt.position.z);
++      G.yaw = Math.atan2(p.position.x - tgt.position.x, p.position.z - tgt.position.z);
++      if ((a.lookSteps = (a.lookSteps || 0) + 1) > 30) h.onCharHit(tgt, p);
++    };
++    return { quick: h.quick.isQuickMatch(), elemBefore: before, elemAfterCycle: h.elementalGuns.getCurrentElement(), bombHidden: !bomb || bomb.classList.contains('hidden') || !bomb.offsetParent };
++  });
++  Object.assign(out.seek, await runToResults(page));
++  out.seek.splashBomb = await page.evaluate(() => window.__qr.bombRes);
++  const S = out.seek;
++  const bad = (m) => out.notes.push(`seek: ${m}`);
++  if (!S.quick) bad('not a quick match');
++  if (S.elemBefore !== 'water' || S.elemAfterCycle !== 'water') bad('player gun not locked to water');
++  if (!S.bombHidden || S.splashBomb) bad('Splash Bomb available');
++  if (S.heatShown || S.heatTemps.length) bad(`heat arc shown (${S.heatTemps})`);
++  if (S.found !== 3) bad(`round ended with ${S.found} soaked (want exactly 3)`);
++  if (!/^Seekers soaked 3\/5 in 0:\d\d$/.test(S.reason)) bad(`reason line "${S.reason}"`);
++  if (!/Victory/.test(S.title)) bad(`title "${S.title}"`);
++  if (S.maxCages > 0) bad('bubble cage appeared');
++}
++
++async function classicAfter(page, out) {
++  out.classic = await page.evaluate(() => {
++    const h = window.__hs; const G = h.G;
++    h.toMenu();
++    h.startHide(h.MP.buildInstantLocalRoster('hide', 'meadow', 'auto', 'water', 'classic'));
++    const ring = h.scene.getObjectByName('quickArenaRing');
++    const r = { quick: h.quick.isQuickMatch(), mapRadius: h.mapRadius, hunt: G.huntDuration, botHp: (G.allHiders || []).filter((c) => c !== G.player).map((c) => c.userData.ai.maxHp), ringVisible: !!(ring && ring.visible),
++      stairsBlocked: h.blockedAt(11.5, -8.8, 0.3, 0), hudWorld: document.getElementById('hudWorld').textContent };
++    h.toMenu();
++    return r;
++  });
++  const C = out.classic;
++  if (C.quick || C.mapRadius < 30 || C.hunt !== 110 || C.botHp.every((v) => v === 140) || C.ringVisible || C.stairsBlocked || /Gentle/.test(C.hudWorld)) out.notes.push('classic: Quick preset leaked into Classic');
++}
++
++(async () => {
++  const out = { ok: true, notes: [], errors: [] };
++  const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
++  const { page } = await openGame(browser, out);
++  await hideRound(page, out);
++  await seekRound(page, out);
++  await classicAfter(page, out);
++  await browser.close();
++  if (out.notes.length || out.errors.length) out.ok = false;
++  console.log(JSON.stringify(out));
++})().catch((e) => { console.log(JSON.stringify({ ok: false, fatal: String(e && e.message || e).slice(0, 400) })); process.exit(1); });
 diff --git a/elemental_guns.js b/elemental_guns.js
-index 8777864..a0d8f35 100644
+index 8777864..58aa6dd 100644
 --- a/elemental_guns.js
 +++ b/elemental_guns.js
 @@ -11,6 +11,8 @@
   *                                         + Hider gust knockback + 4s swirling leaf whirlwinds
   * ============================================================================ */
  
-+import { isQuickMatch } from './quick_mode.js?v=2';
++import { isQuickMatch } from './quick_mode.js?v=1';
 +
  export const ELEMENTAL_GUN_IDS = ['water', 'fire', 'snow', 'earth', 'air'];
  
@@ -406,14 +619,14 @@ index 8777864..a0d8f35 100644
        if (visible && pillEl.dataset.elem !== selectedElement) {
          syncHudPill(false);
 diff --git a/genre_king.js b/genre_king.js
-index 9fd8f47..e115c99 100644
+index 9fd8f47..15cc3b9 100644
 --- a/genre_king.js
 +++ b/genre_king.js
 @@ -13,6 +13,8 @@
   *   5. Funny Post-Match Superlative Awards + Live 3-Map Rematch Voting.
   * ========================================================================== */
  
-+import { isQuickMatch } from './quick_mode.js?v=2';
++import { isQuickMatch } from './quick_mode.js?v=1';
 +
  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
  
@@ -473,14 +686,14 @@ index 9fd8f47..e115c99 100644
      const next = clamp(prev + 1, 1, 5);
      wantedByChar.set(ch, next);
 diff --git a/hider_tricks.js b/hider_tricks.js
-index 253ae53..a5805c3 100644
+index 253ae53..c3f9e57 100644
 --- a/hider_tricks.js
 +++ b/hider_tricks.js
 @@ -10,6 +10,8 @@
   *   5. Warm Storybook Cream HUD Bar (#hiderTricksBar) + #hsBubbleBlind overlay
   * ============================================================================ */
  
-+import { isQuickMatch, QUICK_RULES } from './quick_mode.js?v=2';
++import { isQuickMatch, QUICK_RULES } from './quick_mode.js?v=1';
 +
  const DECOY_CD_MS = 16000;
  const SMOKE_CD_MS = 12000;
@@ -612,14 +825,14 @@ index 253ae53..a5805c3 100644
            if (aliveCount <= 1 && st.giggleTimer > 16) st.giggleTimer = 16;
            st.giggleTimer -= dt;
 diff --git a/hue_layer.js b/hue_layer.js
-index 0d19de7..0489f80 100644
+index 0d19de7..76b2309 100644
 --- a/hue_layer.js
 +++ b/hue_layer.js
 @@ -19,6 +19,8 @@
   * in small pure functions (exported for tests).
   * ========================================================================== */
  
-+import { isQuickMatch, QUICK_RULES } from './quick_mode.js?v=2';
++import { isQuickMatch, QUICK_RULES } from './quick_mode.js?v=1';
 +
  export const HUE_RULES = Object.freeze({
    // --- paint
@@ -679,63 +892,65 @@ index 0d19de7..0489f80 100644
      if (isAuth()) { for (let i = 0; i < HUE_RULES.POT_COUNT; i++) spawnPot(); }
      if (G.mode === 'seek') {
 diff --git a/main.js b/main.js
-index 0a798a8..b9d8c9a 100644
+index 0a798a8..07707c7 100644
 --- a/main.js
 +++ b/main.js
-@@ -9,17 +9,17 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
- import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
- import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
- import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
--import { audio } from './audio.js?v=21';
-+import { audio } from './audio.js?v=22';
- import { haptics } from './haptics.js?v=2';
- import { buildHeroCottage, mergeStatic } from './hero_cottage.js';
+@@ -15,7 +15,7 @@ import { buildHeroCottage, mergeStatic } from './hero_cottage.js';
  import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometryUtils.js';
  import { createEndCinematic } from './end_cinematic.js';
  import { createWorldOptimizer } from './world_optimizer.js?v=6';
 -import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager } from './ai_brains.js?v=18';
-+import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager, HUMAN_REGEN_DELAY_MS, HUMAN_REGEN_PER_SEC } from './ai_brains.js?v=19';
++import { TEAM_SIZE, pickBotHandles, makeNameplateSprite, createAIManager, HUMAN_REGEN_DELAY_MS, HUMAN_REGEN_PER_SEC } from './ai_brains.js?v=18';
  import { PHOTON_CONFIG } from './photon_config.js?v=9';
  import { createMultiplayerManager } from './multiplayer.js?v=22';
--import { createHiderTricksManager, playTauntPreview } from './hider_tricks.js?v=11';
--import { createSeekerGadgetsManager } from './seeker_gadgets.js?v=11';
-+import { createHiderTricksManager, playTauntPreview } from './hider_tricks.js?v=12';
-+import { createSeekerGadgetsManager } from './seeker_gadgets.js?v=12';
- import { createWorldEventsManager } from './world_events.js?v=5';
- import { createMatchFlowManager, swapRosterSides } from './match_flow.js?v=11';
- import { createViralHighlightsManager } from './viral_highlights.js?v=9';
-@@ -27,7 +27,7 @@ import { createProgressionManager, isDevToolsEnabled } from './progression.js?v=
- import { createCloudSave } from './cloud_save.js?v=3';
- import { createAnalytics } from './analytics.js?v=3';
- import { CLOUD_CONFIG } from './cloud_config.js?v=1';
--import { createElementalGunsManager, ELEMENTAL_GUN_SPECS, getElementSpec } from './elemental_guns.js?v=14';
-+import { createElementalGunsManager, ELEMENTAL_GUN_SPECS, getElementSpec } from './elemental_guns.js?v=15';
- import {
-   ANIMAL_PROP_ICONS,
-   ANIMAL_PROP_DEFS,
-@@ -69,16 +69,16 @@ import { createMobilePerfManager, probeHalfFloatSupport } from './mobile_perf.js
- import { createSeekerSkyDropManager } from './seeker_skydrop.js?v=10';
- import { createTutorialManager } from './tutorial.js?v=4';
- const GAME_VERSION = '8.4.0';
--import { createHueLayerManager, HUE_RULES } from './hue_layer.js?v=5';
-+import { createHueLayerManager, HUE_RULES } from './hue_layer.js?v=6';
- import { createStatusFxManager } from './status_fx.js?v=1';
--import { createGenreKingManager } from './genre_king.js?v=4';
-+import { createGenreKingManager } from './genre_king.js?v=5';
- import { createPainterlyGfxManager, buildReliefBumpTexture, buildPBRMapsFromCanvas } from './painterly_gfx.js?v=4';
+ import { createHiderTricksManager, playTauntPreview } from './hider_tricks.js?v=11';
+@@ -76,8 +76,8 @@ import { createPainterlyGfxManager, buildReliefBumpTexture, buildPBRMapsFromCanv
  import { createTier1VisualsManager, GRASS_BEND_UNIFORM_DECL, GRASS_BEND_VERTEX_GLSL } from './tier1_visuals.js?v=2';
  import { createNextGenRendererBridge, createNextGenAssetLoader, probeWebGPUAdapter } from './nextgen_pipeline.js?v=2';
  import {
 -  QUICK_RULES, QUICK_MAP_ID, QUICK_COUNTDOWN_SEC, isQuickPreferred, setQuickPreferred, onQuickPreferenceChange,
 -  preferredRules, setActiveRules, isQuickMatch, normalizeRules,
--} from './quick_mode.js?v=1';
 +  QUICK_RULES, QUICK_MAP_ID, QUICK_COUNTDOWN_SEC, QUICK_BOTS_LABEL, isQuickPreferred, setQuickPreferred, onQuickPreferenceChange,
 +  preferredRules, setActiveRules, isQuickMatch, normalizeRules, quickWrongSprayPenaltySec,
-+} from './quick_mode.js?v=2';
+ } from './quick_mode.js?v=1';
  import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
  // BVH-accelerated raycasts: sight lines, camera bumps and water hits test a few triangles instead of whole buildings
- THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
-@@ -4295,7 +4295,8 @@ function getMudSpeedMul(ch) {
+@@ -234,6 +234,8 @@ blockers.markMoved = (b) => { if (b && !b.dynamic) { b.dynamic = true; _blockerG
+ const spots = [];       // hiding spots {pos, color, kind}
+ const SKYCOL = new THREE.Color(0xc4e3f3);
+ let MAPR = 30;
++let quickArenaOn = false;   // ⚡ Quick plaza arena active (see applyQuickArena)
++let quickArenaRing = null;
+ let ACTIVE_MAP = null;
+ let activeMapId = 'meadow';
+ let selectedSpirit = (() => { try { return localStorage.getItem('hs_selected_spirit') || 'auto'; } catch (_) { return 'auto'; } })();
+@@ -2035,6 +2037,7 @@ function updateWorldBeacons(now) {
+   const scored = [];
+   for (const sp of spots) {
+     if (sp.occupiedBy && sp.occupiedBy !== G.player) continue;
++    if (!arenaAllowsInteraction(sp)) continue;
+     const kind = sp.kind || '';
+     // Role-filter so players only see toys they can actually use!
+     if (isSeek && (kind === 'tub' || kind === 'hook' || kind === 'custom_spot')) continue;
+@@ -2626,7 +2629,7 @@ const MEADOW_DEF = {
+     let best = null, bestD = Infinity;
+     for (let i = 0; i < meadowExpansion.interactSpots.length; i++) {
+       const sp = meadowExpansion.interactSpots[i];
+-      if (!sp) continue;
++      if (!sp || !arenaAllowsInteraction(sp)) continue;
+       if (sp.kind === 'turret') {
+         if (isHider) continue;
+         if (sp.occupiedBy && sp.occupiedBy !== player) continue;
+@@ -3728,6 +3731,8 @@ function* selectMapSteps(mapId, opts = {}) {
+   ACTIVE_MAP = def;
+   clearWorld();
+   applyMapAtmosphere(def);
++  // A world is always built (and its props placed) with the full map: the Quick arena returns at round start.
++  applyQuickArena(false);
+   if (mobilePerf && mobilePerf.notifyMapLoad) mobilePerf.notifyMapLoad(3.5);
+   if (id === 'meadow') {
+     buildMeadowGround();
+@@ -4295,7 +4300,8 @@ function getMudSpeedMul(ch) {
  // Level-gated stat perks are local-only (never synced to peers), so in a live multi-human match clients would
  // disagree about HP/fire rate and veterans would get hidden stat edges over other humans: perks stay off there.
  function perksAllowedThisMatch() {
@@ -745,7 +960,7 @@ index 0a798a8..b9d8c9a 100644
  }
  
  function getCharHiderPerk(ch) {
-@@ -4315,7 +4316,8 @@ function getHiderBonusMaxHp(ch) {
+@@ -4315,7 +4321,8 @@ function getHiderBonusMaxHp(ch) {
  }
  
  function setCharHpTarget(ch, targetMax) {
@@ -755,25 +970,420 @@ index 0a798a8..b9d8c9a 100644
    const u = ch.userData;
    if (ch === G.player) {
      const prevMax = G.maxHp || (BASE_HIDER_HP + getHiderBonusMaxHp(ch));
-@@ -7990,6 +7992,17 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+@@ -4659,6 +4666,18 @@ function clearRound() {
+ }
+ 
+ const feverWhistleRings = [];
++const FEVER_BANNER_TEXT = $('feverBanner') ? $('feverBanner').textContent : '';
++
++// ⚡ Quick final stretch: at finalStingSec left, one audio sting and a small banner for ~2.4 s (no Fever/Overdrive).
++function updateQuickFinalSting(fb) {
++  if (!G.quickStingDone && G.t > 0 && G.t <= QUICK_RULES.finalStingSec) {
++    G.quickStingDone = true;
++    G.quickStingUntil = performance.now() + 2400;
++    if (audio.feverSting) audio.feverSting();
++    if (fb) { fb.dataset.quick = '1'; fb.textContent = `⏱ Final ${QUICK_RULES.finalStingSec} seconds!`; }
++  }
++  if (fb) fb.classList.toggle('hidden', !(G.quickStingDone && performance.now() < (G.quickStingUntil || 0)));
++}
+ function spawnFeverWhistleRing(pos) {
+   const gy = groundHeightAt(pos.x, pos.z, pos.y);
+   const ring = new THREE.Mesh(
+@@ -4740,8 +4759,112 @@ function blockerHitsXZ(b, x, z, R, refY) {
+   return Math.abs(lx) < b.obb.hx + R && Math.abs(lz) < b.obb.hz + R;
+ }
+ 
++// ---- ⚡ Quick plaza arena (Meadowbrook only)
++// While a Quick match is on Meadowbrook, MAPR shrinks to QUICK_RULES.arenaRadius around the plaza centre (0, 0) and
++// the cottages' rooms and the underground (stairwells, cellars, well bucket) are out of bounds: every room lies
++// mostly outside the ring and the tunnels run under it, so 30 s rounds stay in one readable square.
++// (quickArenaOn / quickArenaRing are declared next to MAPR at the top: map builds read them.)
++
++function quickArenaBlocks(x, z, refY) {
++  if (!quickArenaOn) return false;
++  const ry = typeof refY === 'number' ? refY : 0;
++  if (ry < -0.5 || sampleUndergroundHeight(x, z, ry) !== null) return true;
++  return !!(ENTER.length && whereIs(x, z, ry));
++}
++
++// Where hiding slots, AI goals, spawns and interactions may be used (everywhere outside a Quick arena).
++function isInPlayArea(x, z, y) {
++  if (!quickArenaOn) return true;
++  if (Math.hypot(x, z) > QUICK_RULES.arenaRadius - 0.6) return false;
++  return !quickArenaBlocks(x, z, y);
++}
++
++// Lifts, rides and the well bucket carry players out of the arena (or underground): off in the arena.
++function arenaAllowsInteraction(sp) {
++  if (!quickArenaOn || !sp) return true;
++  if (sp.kind === 'ride_path' || sp.kind === 'lift') return false;
++  const x = sp.triggerX ?? sp.x ?? 0, z = sp.triggerZ ?? sp.z ?? 0;
++  return isInPlayArea(x, z, sp.triggerY ?? sp.groundY ?? sp.y ?? 0);
++}
++
++// A low rope on posts plus a glowing ground line at the arena radius, so the boundary reads before you bump it.
++function buildQuickArenaRing() {
++  const R = QUICK_RULES.arenaRadius;
++  const g = new THREE.Group();
++  g.name = 'quickArenaRing';
++  const line = new THREE.Mesh(
++    new THREE.RingGeometry(R - 0.14, R + 0.14, 160),
++    new THREE.MeshBasicMaterial({ color: 0xffd36b, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide }),
++  );
++  line.rotation.x = -Math.PI / 2; line.position.y = 0.045; line.renderOrder = 2;
++  g.add(line);
++  const rope = new THREE.Mesh(new THREE.TorusGeometry(R, 0.045, 6, 180), new THREE.MeshLambertMaterial({ color: 0xc9874a }));
++  rope.rotation.x = Math.PI / 2; rope.position.y = 0.62;
++  g.add(rope);
++  const nPosts = 44;
++  const posts = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.07, 0.09, 0.72, 6), new THREE.MeshLambertMaterial({ color: 0x7a4e2d }), nPosts);
++  const m4 = new THREE.Matrix4();
++  for (let i = 0; i < nPosts; i++) {
++    const a = (i / nPosts) * Math.PI * 2;
++    m4.makeTranslation(Math.sin(a) * R, 0.36, Math.cos(a) * R);
++    posts.setMatrixAt(i, m4);
++  }
++  g.add(posts);
++  return g;
++}
++
++// Called at every round start (on only for a Quick match on Meadowbrook) and with `false` when leaving a match or
++// switching maps, so Classic always gets the full map back.
++function applyQuickArena(on = isQuickMatch() && activeMapId === QUICK_MAP_ID && !G.isTutorial) {
++  const def = MAP_REGISTRY[activeMapId] || MEADOW_DEF;
++  MAPR = on ? QUICK_RULES.arenaRadius : (def.mapRadius || 30);
++  if (on !== quickArenaOn) {
++    quickArenaOn = on;
++    _nearCache.ts = 0;
++    // The bots' cached hiding spots, perches and patrol graph were built for the other play area.
++    AI.resetMatchIntel(true);
++  }
++  if (on && !quickArenaRing) { quickArenaRing = buildQuickArenaRing(); scene.add(quickArenaRing); }
++  if (quickArenaRing) quickArenaRing.visible = on;
++}
++
++// Open hiding slots (no real prop on them) a hider can use inside the arena.
++function countFreeArenaSlots() {
++  return SLOTS.filter((q) => !q.real && !q.blocked && KIT.props[q.id] && isInPlayArea(q.x, q.z, typeof q.y === 'number' ? q.y : 0)).length;
++}
++
++// Real props a hider standing at `pos` can copy (still props only: animals wander off, flyers are special).
++function countCopyablePropsNear(pos, maxD) {
++  let n = 0;
++  for (const r of realProps) {
++    const def = KIT.props[r.id];
++    if (!def || def.isAnimal || def.canFly || r.isAnimal) continue;
++    if (Math.abs((r.pos.y || 0) - (pos.y || 0)) > 2.1) continue;
++    if (Math.hypot(r.pos.x - pos.x, r.pos.z - pos.z) <= maxD) n++;
++  }
++  return n;
++}
++
++// ⚡ Quick: the human hider starts within 3.6 m of at least 3 copyable props, so the very first morph always works.
++function quickHiderSpawn(prefX, prefZ, placed) {
++  const NEED = 3, RANGE = 3.6;
++  const first = findSafeSpawn(prefX, prefZ, 0.52, placed, 1.45);
++  if (countCopyablePropsNear(first, RANGE) >= NEED) return first;
++  let best = null, bestD = Infinity;
++  for (const r of realProps) {
++    const def = KIT.props[r.id];
++    if (!def || def.isAnimal || def.canFly || r.isAnimal || !isInPlayArea(r.pos.x, r.pos.z, r.pos.y)) continue;
++    const d0 = Math.hypot(r.pos.x - prefX, r.pos.z - prefZ);
++    if (d0 >= bestD || Math.abs(r.pos.y || 0) > 0.3) continue;
++    const p = findSafeSpawn(r.pos.x + (def.radius || 0.45) + 0.75, r.pos.z, 0.52, placed, 1.45);
++    if (Math.hypot(p.x - r.pos.x, p.z - r.pos.z) <= RANGE && countCopyablePropsNear(p, RANGE) >= NEED) { best = p; bestD = d0; }
++  }
++  return best || first;
++}
++
+ function blockedAt(x, z, R, refY) {
+   if (Math.hypot(x, z) > MAPR - 0.5) return true;
++  if (quickArenaOn && quickArenaBlocks(x, z, refY)) return true;
+   if (ACTIVE_MAP && ACTIVE_MAP.isDynamicBlockedAt && ACTIVE_MAP.isDynamicBlockedAt(x, z, R, refY)) return true;
+   if (blockers.length !== _blockerGridLen) rebuildBlockerGrid();
+   for (let i = 0; i < _bigBlockers.length; i++) {
+@@ -4785,6 +4908,7 @@ const AI = createAIManager({
+   audio,
+   camera,
+   getMapRadius: () => MAPR,
++  isInPlayArea,
+   getActiveMap: () => ACTIVE_MAP,
+   getActiveMapId: () => activeMapId,
+   getKit: () => KIT,
+@@ -4966,7 +5090,10 @@ function renderQueueScreen(snap) {
+   const qf = $('qFilled');
+   if (qf) qf.textContent = String(filled);
+   const qfLbl = $('qFilledLbl');
+-  if (qfLbl) qfLbl.textContent = snap.aiCount > 0 ? `/ 10 · ${snap.aiCount} AI` : '/ 10 Players';
++  if (qfLbl) {
++    const gentle = preferredRules() === 'quick' ? ` · ${QUICK_BOTS_LABEL}` : '';
++    qfLbl.textContent = snap.aiCount > 0 ? `/ 10 · ${snap.aiCount} AI${gentle}` : '/ 10 Players';
++  }
+   if (filled !== prevQueueFilled) {
+     if (filled > prevQueueFilled && prevQueueFilled > 0) {
+       audio.tap();
+@@ -5099,10 +5226,13 @@ function playVsIntro(roster, durOverride = null) {
+   const humans = Math.max(1, roster.humanCount || 1);
+   const aiCount = [...(roster.hiders || []), ...(roster.seekers || [])].filter((p) => p && p.isBot).length;
+   if ($('vsKicker')) {
+-    const quickTag = normalizeRules(roster.rules) === 'quick' ? '⚡ QUICK 30s · ' : '';
++    const quickRoster = normalizeRules(roster.rules) === 'quick';
++    const quickTag = quickRoster ? '⚡ QUICK 30s · ' : '';
++    // Quick bots play one fixed skill; say so wherever they are listed.
++    const botsTag = quickRoster && aiCount ? ` · ${QUICK_BOTS_LABEL.toUpperCase()}` : '';
+     $('vsKicker').textContent = humans >= 2
+-      ? `✨ ${quickTag}MATCH READY · 5 VS 5 ONLINE · ${humans} PLAYERS${aiCount ? ` + ${aiCount} AI` : ''} ✨`
+-      : `✨ ${quickTag}MATCH READY · 5 VS 5 · YOU + ${aiCount} AI ✨`;
++      ? `✨ ${quickTag}MATCH READY · 5 VS 5 ONLINE · ${humans} PLAYERS${aiCount ? ` + ${aiCount} AI` : ''}${botsTag} ✨`
++      : `✨ ${quickTag}MATCH READY · 5 VS 5 · YOU + ${aiCount} AI${botsTag} ✨`;
+   }
+   // Pings are only shown for humans in a live room; AI never gets one.
+   const showPings = humans >= 2;
+@@ -6460,6 +6590,26 @@ function updateQuickEarlyStart(dt) {
+   G.quickLandIn = Math.max(0, Math.min(G.t, earlyIn));
+ }
+ 
++// Max HP of a hider at round start: ⚡ Quick gives everyone the same (QUICK_RULES.uniformHiderHp), Classic adds perks.
++function hiderBaseMaxHp(ch) {
++  if (isQuickMatch()) return QUICK_RULES.uniformHiderHp;
++  return BASE_HIDER_HP + (ch ? getHiderBonusMaxHp(ch) : 0);
++}
++
++// Per-round switches between the Quick preset and Classic (both directions, so Classic is always restored).
++function applyQuickRoundSetup(roster) {
++  const quick = isQuickMatch() && !G.isTutorial;
++  applyQuickArena();
++  audio.setFeverEnabled(!quick);   // Quick replaces Fever Time with the one 8 s sting
++  G.spottedReason = '';
++  G.quickStingDone = false;
++  G.quickArenaFreeSlots = quickArenaOn ? countFreeArenaSlots() : null;
++  if (quickArenaOn) console.log(`[quick] plaza arena r=${QUICK_RULES.arenaRadius} m · ${G.quickArenaFreeSlots} free hiding slots inside`);
++  const def = MAP_REGISTRY[activeMapId] || MEADOW_DEF;
++  const hasBots = [...(roster?.hiders || []), ...(roster?.seekers || [])].some((sl) => sl && sl.isBot);
++  if ($('hudWorld')) $('hudWorld').textContent = quick ? `${quickArenaOn ? 'Meadowbrook Plaza' : def.title}${hasBots ? ` · ${QUICK_BOTS_LABEL}` : ''}` : def.title;
++}
++
+ function startHide(roster = null) {
+   if (!READY) return;
+   flushPendingBVH();
+@@ -6475,9 +6625,10 @@ function startHide(roster = null) {
+   }
+   if (analytics) analytics.roundStart({ round: matchFlow ? matchFlow.getRoundNumber() : 1, mode: 'hide' });
+   clearRound();
++  applyQuickRoundSetup(roster);
+   AI.resetMatchIntel();
+   AI.setDifficulty(hueLayer ? hueLayer.currentBotDifficulty() : 0.5);
+-  SEEK.mem = null; SEEK.visited.clear(); G.maxHp = BASE_HIDER_HP; G.hp = BASE_HIDER_HP; G.lastHit = -1e9; G._achSurviveFrac = 0;
++  SEEK.mem = null; SEEK.visited.clear(); G.maxHp = hiderBaseMaxHp(null); G.hp = G.maxHp; G.lastHit = -1e9; G._achSurviveFrac = 0;
+   const prepT = roster.prepSeconds || ROUND.hide;
+   G.huntDuration = roster.huntSeconds || ROUND.survive;
+   Object.assign(G, {
+@@ -6523,14 +6674,16 @@ function startHide(roster = null) {
+     });
+     const ang = (i / TEAM_SIZE) * Math.PI * 2;
+     const rad = i === 0 ? 0 : 2.35;
+-    const hPos = findSafeSpawn(prefP[0] + Math.cos(ang) * rad, prefP[1] + Math.sin(ang) * rad, isMe ? 0.52 : 0.50, placed, 1.45);
++    const hPos = (isMe && quickArenaOn)
++      ? quickHiderSpawn(prefP[0] + Math.cos(ang) * rad, prefP[1] + Math.sin(ang) * rad, placed)
++      : findSafeSpawn(prefP[0] + Math.cos(ang) * rad, prefP[1] + Math.sin(ang) * rad, isMe ? 0.52 : 0.50, placed, 1.45);
+     placed.push(hPos);
+     h.position.copy(hPos);
+     h.userData.groundY = hPos.y;
+     if (isMe) {
+       if (h.userData.skinColor == null && h.userData.paint) h.userData.paint.color.set(0xfff3dc);
+       G.player = h;
+-      G.maxHp = BASE_HIDER_HP + getHiderBonusMaxHp(h);
++      G.maxHp = hiderBaseMaxHp(h);
+       G.hp = G.maxHp;
+     } else {
+       AI.initHiderBot(h, i);
+@@ -6563,9 +6716,9 @@ function startHide(roster = null) {
+     s.position.copy(sPos);
+     s.userData.groundY = sPos.y;
+     s.rotation.y = Math.PI;
+-    const skElem = (!slot.isBot && slot.elemGun)
++    const skElem = isQuickMatch() ? 'water' : ((!slot.isBot && slot.elemGun)
+       ? slot.elemGun
+-      : (progression ? progression.pickDeterministicElemGunForBot(`${roster.roomId || 'r'}_h_${i}`) : 'water');
++      : (progression ? progression.pickDeterministicElemGunForBot(`${roster.roomId || 'r'}_h_${i}`) : 'water'));
+     s.userData.elemGun = skElem;
+     if (elementalGuns) elementalGuns.setSeekerElement(s, skElem);
+     setEyes(s, false);
+@@ -6581,7 +6734,9 @@ function startHide(roster = null) {
+   if (seekerGadgets) seekerGadgets.resetRound();
+   if (hueLayer) hueLayer.resetRound();
+   if (elementalGuns) elementalGuns.updateHUD();
+-  if (worldEvents) worldEvents.resetRound({ seed: `${roster.roomId || 'r'}_${matchFlow ? matchFlow.getRoundNumber() : 1}` });
++  // ⚡ Quick has no world events (Spirit Wind / Lantern Dusk / Prop Bounty) and no Overtime Frenzy: clearRound()
++  // already cleared them and they never get scheduled.
++  if (worldEvents && !isQuickMatch()) worldEvents.resetRound({ seed: `${roster.roomId || 'r'}_${matchFlow ? matchFlow.getRoundNumber() : 1}` });
+   if (seekerSkyDrop && seekerSkyDrop.beginBotOnlySkyDrop) {
+     seekerSkyDrop.beginBotOnlySkyDrop({ prepDuration: prepT, mapRadius: MAPR });
+   }
+@@ -6618,6 +6773,7 @@ function startSeek(roster = null) {
+   }
+   if (analytics) analytics.roundStart({ round: matchFlow ? matchFlow.getRoundNumber() : 1, mode: 'seek' });
+   clearRound();
++  applyQuickRoundSetup(roster);
+   AI.resetMatchIntel();
+   AI.setDifficulty(hueLayer ? hueLayer.currentBotDifficulty() : 0.5);
+   const prepT = roster.prepSeconds || ROUND.seekReady;
+@@ -6666,11 +6822,12 @@ function startSeek(roster = null) {
+     s.position.copy(sPos);
+     s.userData.groundY = sPos.y;
+     s.rotation.y = Math.atan2(-sPos.x, -sPos.z);
+-    const skElem = isMe
++    // ⚡ Quick: everyone plays the water blaster (the equipped gun is restored after the match).
++    const skElem = isQuickMatch() ? 'water' : (isMe
+       ? (progression ? progression.getActiveElemGun() : (slot.elemGun || 'water'))
+       : ((!slot.isBot && slot.elemGun)
+         ? slot.elemGun
+-        : (progression ? progression.pickDeterministicElemGunForBot(`${roster.roomId || 'r'}_s_${i}`) : 'water'));
++        : (progression ? progression.pickDeterministicElemGunForBot(`${roster.roomId || 'r'}_s_${i}`) : 'water')));
+     s.userData.elemGun = skElem;
+     if (isMe) {
+       G.player = s;
+@@ -6732,7 +6889,7 @@ function startSeek(roster = null) {
+   }
+   G.allHiders = allHidersOrdered;
+ 
+-  if (progression && progression.getActiveElemGun() === 'water' && progression.getEquipped('blaster') !== 'classic') {
++  if (progression && (isQuickMatch() || progression.getActiveElemGun() === 'water') && progression.getEquipped('blaster') !== 'classic') {
+     progression.applyBlasterSkin(gunMats);
+   }
+   showHud(); audio.music('seek');
+@@ -6740,7 +6897,9 @@ function startSeek(roster = null) {
+   if (seekerGadgets) seekerGadgets.resetRound();
+   if (hueLayer) hueLayer.resetRound();
+   if (elementalGuns) elementalGuns.updateHUD();
+-  if (worldEvents) worldEvents.resetRound({ seed: `${roster.roomId || 'r'}_${matchFlow ? matchFlow.getRoundNumber() : 1}` });
++  // ⚡ Quick has no world events (Spirit Wind / Lantern Dusk / Prop Bounty) and no Overtime Frenzy: clearRound()
++  // already cleared them and they never get scheduled.
++  if (worldEvents && !isQuickMatch()) worldEvents.resetRound({ seed: `${roster.roomId || 'r'}_${matchFlow ? matchFlow.getRoundNumber() : 1}` });
+   if (seekerSkyDrop) {
+     seekerSkyDrop.beginSkyDrop({ prepDuration: prepT, mapRadius: MAPR });
+   } else {
+@@ -6873,6 +7032,17 @@ function updateHud() {
+   let statHtml;
+   if (G.isTutorial) {
+     statHtml = `<div class="team-row"><span class="team-pill">${G.mode === 'seek' ? '💦 Solo' : '🎭 Solo'}</span></div><small>Training Sanctuary</small>`;
++  } else if (isQuickMatch()) {
++    // ⚡ Quick: the win rule is the whole score — 3 soaks before the whistle.
++    const need = QUICK_RULES.seekerWinSoaks;
++    const soaked = Math.min(need, G.found || 0);
++    const goal = G.mode === 'seek'
++      ? (soaked > 0 ? `${soaked}/${need} soaked` : `Soak ${need} to win`)
++      : `Stay hidden: ${need - soaked} of ${need} soaks left`;
++    const pills = G.mode === 'seek'
++      ? `<span class="team-pill">💦 ${sCount}</span><span class="team-vs">vs</span><span class="team-pill">🎭 ${hAlive}</span>`
++      : `<span class="team-pill">🎭 ${hAlive}</span><span class="team-vs">vs</span><span class="team-pill">💦 ${sCount}</span>`;
++    statHtml = `<div class="team-row">${pills}</div><small class="quick-goal">${goal}</small>`;
+   } else if (G.mode === 'seek') {
+     const myKills = G.player?.userData?.actor?.eliminations || 0;
+     statHtml = `<div class="team-row"><span class="team-pill">💦 ${sCount}</span><span class="team-vs">vs</span><span class="team-pill">🎭 ${hAlive}</span></div><small>${hAlive} left · you ${myKills}</small>`;
+@@ -6976,6 +7146,11 @@ function endRound(win, title, sub, emoji, fromNet = false) {
+   clearTimeout(nonMasterEndTO);
+   nonMasterEndTO = 0;
+   const roundSoak = localSoakSummary();
++  if (isQuickMatch() && !G.isTutorial) {
++    // The 3-of-5 rule decides a Quick round: say it from this client's own view (also for the master's ending).
++    const hidersWon = G.mode === 'hide' ? !!win : !win;
++    if (hidersWon || (G.found || 0) >= QUICK_RULES.seekerWinSoaks) sub = quickReasonLine(hidersWon);
++  }
+   G.over = true; G.phase = 'end'; G.firing = false; G.jumpHeld = false;
+   if (G.player?.userData?.inTurret) dismountTurret(G.player, true);
+   audio.setProximityDanger(0);
+@@ -7012,7 +7187,7 @@ function endRound(win, title, sub, emoji, fromNet = false) {
+       }
+       if (res && res.seriesOver) {
+         if (progression && !G.isTutorial) {
+-          progression.consumeTrialElemGun();
++          if (!res.quick) progression.consumeTrialElemGun(); // a Quick match never used it (water only)
+           progression.recordAchievementStat('matchesCompleted', 1);
+           if (elementalGuns) elementalGuns.selectElement(progression.getActiveElemGun(), { silent: true, force: true });
+         }
+@@ -7099,6 +7274,35 @@ function endRound(win, title, sub, emoji, fromNet = false) {
+ 
+ const isHuntTimeUp = () => (G.phase === 'survive' || G.phase === 'seek') && (G.t || 0) <= 0;
+ 
++// ⚡ Quick: the local hider's "You were spotted: …" reason — the tell that drew the bots' eyes the most, or the
++// human who soaked them.
++function spottedReasonFor(victim, shooter) {
++  const sa = shooter?.userData?.actor;
++  if (sa && !sa.isBot) return `soaked by ${sa.name || 'a seeker'}`;
++  const vu = victim?.userData || {};
++  if (!vu.propId && !vu.specialMode) return 'undisguised';
++  const r = AI.getSpottedReason ? AI.getSpottedReason(victim) : '';
++  return r || `soaked by ${sa?.name || 'a seeker'}`;
++}
++
++// ⚡ Quick round end at the 3rd soak: seekers win (the round ends once, authoritatively, like every other ending).
++function endQuickRoundOnSoaks() {
++  const iWin = G.mode === 'seek';
++  requestAuthoritativeRoundEnd(iWin, iWin ? 'Seekers Win!' : 'Seekers Win', quickReasonLine(false), iWin ? '🏆' : '💦');
++}
++
++// ⚡ Quick results reason line: "Seekers soaked 3/5 in 0:21" / "Hiders win — 3 of 5 unseen at the whistle",
++// plus "You were spotted: …" for a local hider who was soaked. Built on each client from its own round state.
++function quickReasonLine(hidersWon) {
++  const soaked = G.found || 0;
++  const el = Math.round(clamp((G.huntDuration || QUICK_RULES.huntSec) - Math.max(0, G.t || 0), 0, 599));
++  const line = hidersWon
++    ? `Hiders win — ${TEAM_SIZE - soaked} of ${TEAM_SIZE} unseen at the whistle`
++    : `Seekers soaked ${soaked}/${TEAM_SIZE} in ${Math.floor(el / 60)}:${String(el % 60).padStart(2, '0')}`;
++  const me = G.mode === 'hide' ? G.player?.userData?.actor : null;
++  return (me && me.eliminated && G.spottedReason) ? `${line} · You were spotted: ${G.spottedReason}` : line;
++}
++
+ // `stillDue` (optional): re-checked before a guest ends the round on its own, e.g. a time-up ending is void if the
+ // master's clock sync has since put time back on the hunt timer.
+ function requestAuthoritativeRoundEnd(win, title, sub, emoji, stillDue = null) {
+@@ -7482,6 +7686,8 @@ function moveChar(ch, dx, dz) {
+        (b.doorIn && Math.hypot(tx - b.doorIn.x, tz - b.doorIn.z) < 1.65))
+     );
+     if (!inRoom && !nearDoor && ACTIVE_MAP && ACTIVE_MAP.isDeepWater && ACTIVE_MAP.isDeepWater(tx, tz)) return true;
++    // ⚡ Quick arena: no stepping into the cottages or down the cellar stairs (judged at ground level, so a jump can't skip it).
++    if (quickArenaOn && quickArenaBlocks(tx, tz, curY)) return true;
+     if (ch !== G.player && !inRoom && !nearDoor && ACTIVE_MAP && ACTIVE_MAP.isSkyGap && ACTIVE_MAP.isSkyGap(tx, tz) && !u.gliding) return true;
+     const ny = groundHeightAt(tx, tz, curFootY, isVaulting);
+     return ny - curFootY > stepClimbLimit;
+@@ -7633,7 +7839,10 @@ function updateShots(dt) {
+               } else {
+                 const skPerk = getCharSeekerPerk(G.player);
+                 const goggleMul = (skPerk === 'clear_goggles' || skPerk === 'grand_inquisitor') ? 0.5 : 1;
+-                const penSec = (worldEvents ? worldEvents.getWrongPropPenaltySec() : 2) * goggleMul;
++                // ⚡ Quick: one flat rule for every seeker (less in the final stretch); no perk or event changes it.
++                const penSec = isQuickMatch()
++                  ? quickWrongSprayPenaltySec(G.t)
++                  : (worldEvents ? worldEvents.getWrongPropPenaltySec() : 2) * goggleMul;
+                 if (penSec > 0 && h.object.userData.propRoot && performance.now() - G.lastPenalty > 1100) {
+                   G.lastPenalty = performance.now();
+                   if (G.isTutorial) {
+@@ -7939,6 +8148,8 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+       pos: ch.position.clone(),
+     });
+   }
++  // ⚡ Quick: what gave the local hider away, read before the disguise comes off (results line + analytics).
++  if (isPlayerVictim && isQuickMatch() && !G.isTutorial) G.spottedReason = spottedReasonFor(ch, shooterChar);
+   u.actor.eliminated = true;
+   u.actor.eliminatedAt = now;
+   if (u.ai) {
+@@ -7990,6 +8201,14 @@ function onCharHit(ch, shooterChar, netOpts = null) {
    pushFeed(elemSpec.icon, `${feedActorHtml(shooterChar, 'Seeker')} ${elemSpec.verb || 'soaked'} ${feedActorHtml(ch, 'Spirit')} (${escHtml(wasLabel)})`, sameTeamAsShooter ? 'soak' : 'warn');
    audio.found(isPlayerVictim);
  
-+  // ⚡ Quick: a soak is final (the hider becomes a ghost, no bubble rescue) and the seekers win the moment
++  // ⚡ Quick: a soak is final (the hider becomes a ghost below, no bubble rescue) and the seekers win the moment
 +  // seekerWinSoaks hiders are soaked.
-+  if (isQuickMatch() && !G.isTutorial) {
-+    if (isPlayerVictim) G.spottedReason = spottedReasonFor(ch, shooterChar);
-+    if (G.found >= QUICK_RULES.seekerWinSoaks) {
-+      if (G.mode === 'seek' && isPlayerShooter) hint('Gotcha! 💦', 1200);
-+      endQuickRoundOnSoaks();
-+      return;
-+    }
++  if (isQuickMatch() && !G.isTutorial && G.found >= QUICK_RULES.seekerWinSoaks) {
++    if (G.mode === 'seek' && isPlayerShooter) hint('Gotcha! 💦', 1200);
++    endQuickRoundOnSoaks();
++    return;
 +  }
 +
    if (G.mode === 'seek') {
      if (isPlayerShooter) {
        hint(['Gotcha! 💦', 'Soaked! 🎉', `That was no ${wasLabel.toLowerCase()}! ✨`][G.found % 3], 1200);
-@@ -8001,7 +8014,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+@@ -8001,7 +8220,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
      if (alive.length === 0) {
        const myKills = G.player?.userData?.actor?.eliminations || 0;
        requestAuthoritativeRoundEnd(true, 'All 5 Spirits Soaked!', `${fmtTime(G.t)} left · You soaked ${myKills}/5 · ${G.wrong} wrong sprays`, '🏆');
@@ -782,7 +1392,7 @@ index 0a798a8..b9d8c9a 100644
        u._bubbleUsed = true;
        genreKing.trapInBubbleCage(ch);
        pushFeed('🫧', `${feedActorHtml(ch, 'Spirit')} trapped in a Water Bubble (12s) — guard it from rescuing allies!`, 'soak');
-@@ -8015,7 +8028,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+@@ -8015,7 +8234,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
      return;
    }
    // Pillar 3: Water Bubble-Cage Teammate Rescue (12s window when at least 1 living teammate can save you!)
@@ -791,7 +1401,15 @@ index 0a798a8..b9d8c9a 100644
      u._bubbleUsed = true;
      genreKing.trapInBubbleCage(ch);
      pushFeed('🫧', `${feedActorHtml(ch, 'Spirit')} is trapped in a Water Bubble! Touch them within 12s to RESCUE!`, 'warn');
-@@ -8867,8 +8880,8 @@ function stepFrame(dt, now) {
+@@ -8465,6 +8684,7 @@ function toMenu() {
+   if (document.pointerLockElement) document.exitPointerLock();
+   clearRound(); G.phase = 'menu'; G.mode = null; audio.music('menu'); gun.visible = false;
+   setActiveRules('classic');
++  applyQuickArena(false);
+   if (restoreMapFromTut) selectMap(restoreMapFromTut);
+   $('hud').classList.add('hidden');
+   $('result').classList.remove('on');
+@@ -8867,8 +9087,8 @@ function stepFrame(dt, now) {
        G.specialLockT = Math.max(0, (G.specialLockT || 0) - dt);
        const maxHp = G.maxHp || BASE_HIDER_HP;
        const hasSecondWind = getCharHiderPerk(G.player) === 'second_wind';
@@ -802,10 +1420,64 @@ index 0a798a8..b9d8c9a 100644
        if (G.mode === 'hide' && !G.spectating && G.hp < maxHp && now - G.lastHit > regenDelayMs) {
          G.hp = Math.min(maxHp, G.hp + regenRate * dt);
          if (G.hp / maxHp > 0.5) G.lowHint = false;
+@@ -9041,7 +9261,7 @@ function stepFrame(dt, now) {
+     if (hiderTricks) hiderTricks.update(dt * (genreKing ? genreKing.getOverdriveCdRate() : 1));
+     if (seekerGadgets) seekerGadgets.update(dt);
+     if (genreKing) genreKing.update(dt, now);
+-    if (worldEvents && !G.isTutorial) worldEvents.update(dt);
++    if (worldEvents && !G.isTutorial && !isQuickMatch()) worldEvents.update(dt);
+     if (hueLayer) hueLayer.update(dt);
+     if (matchFlow) matchFlow.updateTelemetry(dt);
+     if (viralHighlights && !G.isTutorial) viralHighlights.tick(dt);
+@@ -9397,9 +9617,16 @@ function stepFrame(dt, now) {
+ 
+     // Dynamic "Fever Time" Final 25s Banner & Periodic Directional Whistle Rings!
+     const inActiveHunt = (G.phase === 'survive' || G.phase === 'seek') && !G.over && !G.isTutorial;
+-    const isFever = inActiveHunt && G.t > 0 && G.t <= 25;
++    // ⚡ Quick has no Fever Time (rings, whistles, banner): one sting + a small banner at finalStingSec instead.
++    const quickHunt = inActiveHunt && isQuickMatch();
++    const isFever = inActiveHunt && !quickHunt && G.t > 0 && G.t <= 25;
+     const fb = $('feverBanner');
+-    if (fb) fb.classList.toggle('hidden', !isFever);
++    if (quickHunt) {
++      updateQuickFinalSting(fb);
++    } else if (fb) {
++      if (fb.dataset.quick) { fb.textContent = FEVER_BANNER_TEXT; delete fb.dataset.quick; }
++      fb.classList.toggle('hidden', !isFever);
++    }
+     if (isFever) {
+       const FEVER_CUES = [24, 17, 10, 4];
+       for (let mIdx = 0; mIdx < FEVER_CUES.length; mIdx++) {
+@@ -9695,6 +9922,7 @@ window.__hs = {
+   whereIs, disguise, undisguise, enterSpecialSpot, exitSpecialSpot, mountTurret, dismountTurret,
+   playerFire, onCharHit, transform, triggerInteract, groundHeightAt, moveChar, routeVia, jump, doCharJump,
+   get activeMapId() { return activeMapId; },
++  get mapRadius() { return MAPR; },   // the play radius (the ⚡ Quick plaza arena shrinks it)
+   get ACTIVE_MAP() { return ACTIVE_MAP; },
+   get INSIDE() { return INSIDE; },
+   get READY() { return READY; },
 diff --git a/quick_mode.js b/quick_mode.js
-index 1102ee4..f30a1be 100644
+index 1102ee4..2299bfc 100644
 --- a/quick_mode.js
 +++ b/quick_mode.js
+@@ -11,7 +11,7 @@ export const QUICK_RULES = Object.freeze({
+   prepSeekerOnlySec: 4,   // prep when no human hider (player is seeking); the seeker drop/intro is compressed into it
+   huntSec: 30,
+   seekerWinSoaks: 3,      // seekers win the instant 3 of 5 hiders are soaked; otherwise hiders win at the whistle
+-  botWarmupSec: 5,        // replaces the 25 s ramp in ai_brains (disguise reading 30%→100%)
++  botWarmupSec: 3,        // replaces the 25 s ramp in ai_brains (disguise reading 30%→100%)
+   revealAtSec: 10,        // every living hider (bots too) gives ONE giggle at 10 s left...
+   revealWarnSec: 4,       // ...warned this many seconds before via the existing hider_tricks warning arc/cue
+   finalStingSec: 8,       // one audio sting + one small banner at 8 s left (replaces Frenzy/Overdrive/Fever/world events)
+@@ -19,7 +19,7 @@ export const QUICK_RULES = Object.freeze({
+   finalWrongSprayPenaltySec: 1,
+   arenaRadius: 17,        // Meadowbrook plaza arena radius in Quick
+   uniformHiderHp: 140,    // every hider (human/bot, any prop) has this max HP in Quick; same regen for bots and humans
+-  botDifficulty: 0.35,    // fixed, shown as "Bots: Gentle"
++  botDifficulty: 0.7,    // fixed, shown as "Bots: Gentle"
+ });
+ 
+ // Quick matches are played on Meadowbrook only (the plaza arena).
 @@ -28,6 +28,14 @@ export const QUICK_MAP_ID = 'meadow';
  // Seconds of the hide prep during which the "Seekers land in N…" countdown shows.
  export const QUICK_COUNTDOWN_SEC = 3;
@@ -822,14 +1494,14 @@ index 1102ee4..f30a1be 100644
  
  // Classic timings, unchanged from before Quick existed.
 diff --git a/seeker_gadgets.js b/seeker_gadgets.js
-index 3161c55..52cc752 100644
+index 3161c55..443dc6c 100644
 --- a/seeker_gadgets.js
 +++ b/seeker_gadgets.js
 @@ -9,6 +9,8 @@
   *   3. Tactical Seeker Squad gadget usage + procedural WebAudio SFX + HUD bar.
   * ========================================================================== */
  
-+import { isQuickMatch } from './quick_mode.js?v=2';
++import { isQuickMatch } from './quick_mode.js?v=1';
 +
  const PULSE_CD_SEC = 18.0;
  const PULSE_CD_MS = PULSE_CD_SEC * 1000;

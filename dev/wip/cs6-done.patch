@@ -1,0 +1,458 @@
+From 898217eb58e1ec3a40933b2ba4d6f22f9fc0ab8a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 11:57:04 +0000
+Subject: [PATCH] CS6: boot/perf wins, sw.js precache, iOS CTA, README
+ alignment
+
+- nextgen_pipeline.js createNextGenAssetLoader: skip the optional
+  KTX2/DRACO/GLTF loader probe unless `addonsShipped: true` (the loaders
+  are not shipped; the built-in GLB parser is used) - removes the three
+  404s on every boot.
+- main.js renderWorldPickerUI: map preview images load lazily
+  (loading="lazy", decoding="async").
+- mobile_perf.js: the Battery Saver preset casts no sun shadows
+  (castShadows: false -> sun.castShadow off, no shadow pass, cheaper
+  receiver shaders); switching back to High/Ultra restores them.
+  painterly_gfx.js / tier1_visuals.js setDetailLevel: 'battery' uses the
+  Lite-1 decor level (it fell through to full detail before).
+- index.html + style.css: tag iOS/iPadOS with html.is-ios and hide the
+  Google Play CTA there.
+- sw.js: CACHE_NAME hueseek-mobile-v35; precache every module in the
+  static import graph (quick_mode, genre_king, painterly_gfx,
+  tier1_visuals, nextgen_pipeline, end_cinematic, three addons
+  postprocessing/shaders/RoundedBoxGeometry/BufferGeometryUtils) plus
+  end_cinematic.css and the local fonts.
+- dev/test/swcheck.js: walks the static import graph from index.html
+  (importmap aware) and prints missing/extra CORE_SHELL entries; exits 1
+  when something is missing.
+- README: real blaster and map names, desktop controls, Classic ~5 min
+  (2 rounds, side swap), Quick 30s mode, AI fill labelled.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01BJ12NLq6cgG7fX2rd4Dwmo
+---
+ README.md           |  36 ++++++----
+ dev/test/swcheck.js | 157 ++++++++++++++++++++++++++++++++++++++++++++
+ index.html          |   4 ++
+ main.js             |   4 +-
+ mobile_perf.js      |   9 ++-
+ nextgen_pipeline.js |   4 ++
+ painterly_gfx.js    |   2 +-
+ style.css           |   3 +-
+ sw.js               |  24 ++++++-
+ tier1_visuals.js    |   4 +-
+ 10 files changed, 225 insertions(+), 22 deletions(-)
+ create mode 100644 dev/test/swcheck.js
+
+diff --git a/README.md b/README.md
+index 6326ebe..72b7f63 100644
+--- a/README.md
++++ b/README.md
+@@ -27,15 +27,17 @@
+ ## ✨ What Makes Hue & Seek Different
+ 
+ - **🎨 Paint Camouflage:** Dip into paint pots around each map to shift your prop color and vanish seamlessly against walls, roofs, barrels, and market stalls.
+-- **⚔️ Fast 5v5 Online & Offline Matches:** Jump straight into 5v5 Hide & Seek with global auto-matchmaking — or play seamlessly offline against smart AI squads whenever you have no signal.
++- **⚔️ 5v5 Hide & Seek, Online & Offline:** Press Play to join auto-matchmaking. Empty seats are filled with AI players, and every AI player is labelled with an **AI** tag (queue, versus screen, feed, nameplates and results), so you always know who is human. With no connection — or when the game servers can't be reached — you play straight away against AI squads.
++- **⏱️ Classic Match (~5 min):** Two rounds with a side swap at halftime — you hide in one round and seek in the other. Hiders get up to 30 s to find a disguise, then seekers hunt for 110 s.
++- **⚡ Quick 30s Mode:** Flip the **⚡ Quick 30s** toggle in the lobby for a single round on the Meadowbrook village plaza: a few seconds to hide, then a 30-second hunt. Seekers win by soaking 3 of the 5 hiders; otherwise the hiders win at the whistle. Rematch swaps sides instantly. Quick players are only matched with other Quick players.
+ - **🗺️ 6 Handcrafted 3D Storybook Worlds:**
+-  1. **Meadowbrook Village** — sunlit thatched cottages, cobbled plaza & stream
+-  2. **Lantern Bathhouse** — steaming cedar decks, bridges & glowing paper lanterns
+-  3. **Sky Ruins** — floating stone sanctuaries above golden clouds
+-  4. **Seaplane Cove** — turquoise lagoon, docks & coastal cliffs
+-  5. **Clockwork Town** — turning brass gears, cobbles & cozy rooftops
+-  6. **Tinyfolk Garden** — oversized mushrooms, dew-drops & secret leaf paths
+-- **💦 5 Elemental Water Blasters:** Water Soaker, Frost Snare, Bubble Pop, Paint Splat & Thunder Jet.
++  1. **Meadowbrook Village** — sunlit square, flying storks & farm animals, root-cellars & the Elder Oak treehouse
++  2. **Yu-Machi Spirit Bathhouse** — cliffside baths, rotating Lotus doors & a tidal canal
++  3. **Porto Sereno Seaplane Cove** — cliff villas, a sweeping lighthouse searchlight & rowboats
++  4. **Celestia Sky-Ruins** — floating sky-islands, giant root bridges & wind updrafts
++  5. **Pendulum Square · Clockwork Market** — cobble plaza, a rideable brass streetcar & swinging clock pendulums
++  6. **Tinyfolk Secret Hollow** — underground root burrows, a giant potting bench & bouncy toadstool caps
++- **💦 5 Elemental Blasters:** Hydro Splasher (water), Terra Boulderforge (earth), Emberwick Hearth Igniter (fire), Boreal Frostweaver (snow) & Gale Windcaller (air).
+ - **🎭 11 Sculpted 3D Champions + Interactive 3D Character Select:** Pick from **6 Hider Spirits** and **5 distinct Explorer Seekers** with full 360° preview before every match.
+ - **🚫 Zero Ads · Zero Pay-to-Win:** Every map, champion, and blaster unlocks through playing.
+ 
+@@ -62,13 +64,21 @@
+ 
+ ## 🕹️ Controls
+ 
++Desktop: click the game view to capture the mouse.
++
+ | Action | Desktop | Mobile (Android / Touch) |
+ | :--- | :--- | :--- |
+-| **Move** | `W A S D` / Arrow Keys | Left Virtual Joystick |
+-| **Look / Aim** | Mouse | Right-Side Drag |
+-| **Jump** | `Space` | Jump Button |
+-| **Morph / Spray** | `E` / Left Click | Morph / Fire Button |
+-| **Paint / Taunt / Dash** | `Q` / `F` / `Shift` | On-Screen Action Buttons |
++| **Move / Sprint** | `W A S D` / Arrow Keys · hold `Shift` to sprint | Left virtual joystick |
++| **Look / Aim** | Mouse | Drag on the right side of the screen |
++| **Jump** | `Space` | Jump button |
++| **Hider: Morph into the prop you look at** | `F` / Left Click (`1` `2` `3` pick a suggested prop) | Morph button |
++| **Hider: Rotate prop** | `Q` / `E` (or Right Click) | Rotate button |
++| **Hider: Lock position · back to yourself** | `L` · `R` | On-screen buttons |
++| **Hider: Decoy · Dash · Whistle · Repaint** | `C` · `X` (or double-tap `Shift`) · `T` · `V` | On-screen buttons |
++| **Seeker: Spray** | Left Click (hold) | Fire button |
++| **Seeker: Echo Pulse · Splash Bomb · next blaster** | `Q` · `E` · `G` | On-screen buttons |
++| **Use / interact** | `G` | Contextual button |
++| **Mute** | `M` | 🔊 button |
+ 
+ ---
+ 
+diff --git a/dev/test/swcheck.js b/dev/test/swcheck.js
+new file mode 100644
+index 0000000..e9d2aea
+--- /dev/null
++++ b/dev/test/swcheck.js
+@@ -0,0 +1,157 @@
++#!/usr/bin/env node
++// Checks sw.js CORE_SHELL against what the page really loads at boot:
++//   node dev/test/swcheck.js [--json]
++// Roots: the module scripts, stylesheets and manifest linked from index.html. From every module it follows the
++// STATIC import graph (`import … from`, side-effect `import '…'`, `export … from`), resolving bare specifiers through
++// index.html's importmap and dropping ?v= queries (sw.js keys its cache by path). Dynamic import() is not followed.
++// Prints MISSING (loaded at boot but not precached) and EXTRA (precached but not in that set) entries.
++// Exit code 1 when an entry is missing or a precached file does not exist on disk; extras that exist are informational
++// (icons, logo, lazily imported world modules are precached on purpose).
++'use strict';
++const fs = require('fs');
++const path = require('path');
++
++const REPO = path.resolve(__dirname, '..', '..');
++const asJson = process.argv.includes('--json');
++
++const rel = (abs) => './' + path.relative(REPO, abs).split(path.sep).join('/');
++const stripQuery = (s) => s.replace(/[?#].*$/, '');
++const read = (abs) => fs.readFileSync(abs, 'utf8');
++
++const indexHtml = read(path.join(REPO, 'index.html'));
++
++// importmap from index.html
++let importMap = {};
++const mapTag = indexHtml.match(/<script[^>]*type=["']importmap["'][^>]*>([\s\S]*?)<\/script>/i);
++if (mapTag) {
++  try { importMap = JSON.parse(mapTag[1]).imports || {}; } catch (e) { console.error('importmap parse failed:', e.message); }
++}
++
++function resolveSpecifier(spec, fromAbs) {
++  const s = stripQuery(spec);
++  if (/^(https?:)?\/\//.test(s) || s.startsWith('data:')) return null; // external
++  if (s.startsWith('./') || s.startsWith('../')) return path.resolve(path.dirname(fromAbs), s);
++  if (s.startsWith('/')) return path.join(REPO, s);
++  if (importMap[s]) return path.resolve(REPO, importMap[s]);
++  // longest matching prefix key ("three/addons/")
++  const key = Object.keys(importMap).filter((k) => k.endsWith('/') && s.startsWith(k)).sort((a, b) => b.length - a.length)[0];
++  if (key) return path.resolve(REPO, importMap[key] + s.slice(key.length));
++  return { unresolved: s };
++}
++
++// URLs in HTML attributes are always page-relative ("main.js" is not a bare specifier there).
++function resolveHtmlUrl(url) {
++  const s = stripQuery(url);
++  if (/^(https?:)?\/\//.test(s) || s.startsWith('data:')) return null;
++  return s.startsWith('/') ? path.join(REPO, s) : path.resolve(REPO, s);
++}
++
++// Static import forms only. The clause before `from` never holds quotes or semicolons, which keeps a side-effect
++// import from swallowing the next statement.
++const IMPORT_RE = /^[ \t]*import(?!\s*[(.])\s*(?:[^;'"`]*?\bfrom\s*)?['"]([^'"]+)['"]/gm;
++const EXPORT_FROM_RE = /^[ \t]*export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*['"]([^'"]+)['"]/gm;
++// Dynamic import() with a literal path (a template literal counts up to its first ${…} or ?query); only used to
++// label EXTRA entries.
++const DYNAMIC_RE = /\bimport\(\s*[`'"]([^`'"$?]+)/g;
++
++function staticSpecifiers(src) {
++  const out = [];
++  for (const re of [IMPORT_RE, EXPORT_FROM_RE]) {
++    re.lastIndex = 0;
++    let m;
++    while ((m = re.exec(src))) out.push(m[1]);
++  }
++  return out;
++}
++
++const required = new Map(); // rel path -> why
++const problems = [];
++const dynamic = new Set();
++
++function need(abs, why) {
++  const r = rel(abs);
++  if (!required.has(r)) required.set(r, why);
++}
++
++function walkModule(abs, why) {
++  const r = rel(abs);
++  if (required.has(r)) return;
++  need(abs, why);
++  if (!fs.existsSync(abs)) { problems.push(`imported file not found: ${r} (${why})`); return; }
++  const src = read(abs);
++  for (const spec of staticSpecifiers(src)) {
++    const dep = resolveSpecifier(spec, abs);
++    if (!dep) continue;
++    if (dep.unresolved) { problems.push(`unresolved bare specifier '${dep.unresolved}' in ${r}`); continue; }
++    walkModule(dep, `imported by ${r}`);
++  }
++  let m;
++  DYNAMIC_RE.lastIndex = 0;
++  while ((m = DYNAMIC_RE.exec(src))) {
++    if (m[1].endsWith('/')) continue; // path built at runtime
++    const dep = resolveSpecifier(m[1], abs);
++    if (dep && !dep.unresolved) dynamic.add(rel(dep));
++  }
++}
++
++// Roots from index.html
++need(path.join(REPO, 'index.html'), 'page');
++required.set('./', 'page (scope root)');
++for (const m of indexHtml.matchAll(/<script\b[^>]*>/gi)) {
++  if (!/type=["']module["']/i.test(m[0])) continue;
++  const src = (m[0].match(/src=["']([^"']+)["']/i) || [])[1];
++  const abs = src && resolveHtmlUrl(src);
++  if (abs) walkModule(abs, 'module script in index.html');
++}
++for (const m of indexHtml.matchAll(/<link[^>]*rel=["'](stylesheet|manifest)["'][^>]*>/gi)) {
++  const href = (m[0].match(/href=["']([^"']+)["']/i) || [])[1];
++  const abs = href && resolveHtmlUrl(href);
++  if (abs) need(abs, `${m[1]} in index.html`);
++}
++
++// CORE_SHELL from sw.js
++const swSrc = read(path.join(REPO, 'sw.js'));
++const shellBlock = swSrc.match(/const\s+CORE_SHELL\s*=\s*\[([\s\S]*?)\];/);
++if (!shellBlock) { console.error('CORE_SHELL not found in sw.js'); process.exit(2); }
++const shell = [...shellBlock[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => {
++  const p = stripQuery(m[1]);
++  return p === './' ? './' : rel(path.resolve(REPO, p));
++});
++const shellSet = new Set(shell);
++const cacheName = (swSrc.match(/const\s+CACHE_NAME\s*=\s*['"]([^'"]+)['"]/) || [])[1] || '';
++
++const missing = [...required.keys()].filter((r) => !shellSet.has(r)).sort();
++const extra = shell.filter((r) => !required.has(r));
++const extraNotFound = extra.filter((r) => r !== './' && !fs.existsSync(path.join(REPO, r)));
++const duplicates = shell.filter((r, i) => shell.indexOf(r) !== i);
++for (const r of extraNotFound) problems.push(`precached file not found: ${r}`);
++
++const ok = missing.length === 0 && extraNotFound.length === 0;
++const result = {
++  ok,
++  cacheName,
++  required: required.size,
++  precached: shell.length,
++  missing,
++  extra: extra.map((r) => (dynamic.has(r) ? `${r} (dynamic import)` : r)),
++  duplicates,
++  problems,
++};
++
++if (asJson) {
++  console.log(JSON.stringify(result));
++} else {
++  console.log(`sw.js ${cacheName}: ${shell.length} precached, ${required.size} loaded at boot (static graph + index.html links)`);
++  if (missing.length) {
++    console.log(`MISSING from CORE_SHELL (${missing.length}):`);
++    for (const r of missing) console.log(`  ${r}    <- ${required.get(r)}`);
++  } else {
++    console.log('MISSING: none');
++  }
++  console.log(`EXTRA in CORE_SHELL, not in the boot set (${extra.length}) — fine if intentional:`);
++  for (const r of result.extra) console.log(`  ${r}`);
++  if (duplicates.length) console.log(`DUPLICATES: ${duplicates.join(', ')}`);
++  for (const p of problems) console.log(`PROBLEM: ${p}`);
++  console.log(ok ? 'OK' : 'FAIL');
++}
++process.exit(ok ? 0 : 1);
+diff --git a/index.html b/index.html
+index 6e6627e..6696d4c 100644
+--- a/index.html
++++ b/index.html
+@@ -349,6 +349,10 @@
+ <script type="module" src="main.js?v=150"></script>
+ <script>
+ if (window.Capacitor) document.documentElement.classList.add('is-native-cap');
++// iOS can't install the Android build, so the Google Play CTA is hidden there (iPadOS reports itself as a Mac with touch).
++if (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
++  document.documentElement.classList.add('is-ios');
++}
+ if ('serviceWorker' in navigator) {
+   if (window.Capacitor || location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
+     navigator.serviceWorker.getRegistrations().then((regs) => {
+diff --git a/main.js b/main.js
+index 0a798a8..ba95b96 100644
+--- a/main.js
++++ b/main.js
+@@ -3153,7 +3153,7 @@ function renderWorldPickerUI() {
+   if (grid) {
+     const quickCard = `<button class="map-card quick-play-card${quickPlayAnyMap ? ' active' : ''}" data-map="any" data-req-level="1" role="option">
+       <div class="map-thumb">
+-        <img src="${MEADOW_DEF.preview}" alt="Quick Play Any Map" loading="eager">
++        <img src="${MEADOW_DEF.preview}" alt="Quick Play Any Map" loading="lazy" decoding="async">
+         <span class="map-badge">Fastest Match</span>
+       </div>
+       <span class="map-name">⚡ Quick Play</span>
+@@ -3165,7 +3165,7 @@ function renderWorldPickerUI() {
+       const reqLv = progression ? progression.getMapUnlockLevel(id) : 1;
+       return `<button class="map-card${!quickPlayAnyMap && id === activeMapId ? ' active' : ''}${unlocked ? '' : ' is-locked'}" data-map="${id}" data-req-level="${reqLv}" role="option">
+         <div class="map-thumb">
+-          <img src="${d.preview}" alt="${d.title}" loading="eager">
++          <img src="${d.preview}" alt="${d.title}" loading="lazy" decoding="async">
+           <span class="map-badge">${d.badge}</span>
+           <span class="map-lock-tag${unlocked ? ' hidden' : ''}">🔒 Lv. ${reqLv}</span>
+         </div>
+diff --git a/mobile_perf.js b/mobile_perf.js
+index 5deee5d..2baa41d 100644
+--- a/mobile_perf.js
++++ b/mobile_perf.js
+@@ -73,6 +73,9 @@ export const QUALITY_PRESETS = {
+     bloomScaleMobile: 0.45,
+     bloomScaleDesktop: 0.75,
+     desktopMaxDpr: 1.5,
++    // Battery Saver casts no sun shadows at all: the shadow pass re-renders the whole map from the sun and every
++    // shadow-receiving material samples it, which made this tier barely cheaper than High.
++    castShadows: false,
+     shadowSize: 1024,
+     shadowSizeMobile: 1024,
+     shadowExtent: 38,
+@@ -500,7 +503,9 @@ export function createMobilePerfManager(env = {}) {
+       renderer.toneMapping = ACES_FILMIC_TONE_MAPPING;
+     }
+ 
+-    if (sun && sun.shadow) {
++    if (sun) sun.castShadow = preset.castShadows !== false;
++
++    if (sun && sun.shadow && sun.castShadow) {
+       const targetShadow = (isMobile && preset.shadowSizeMobile) ? preset.shadowSizeMobile : preset.shadowSize;
+       const shadowSize = clampShadowSizeForHardware(targetShadow, renderer, env);
+       const currentW = sun.shadow.mapSize ? sun.shadow.mapSize.x || sun.shadow.mapSize.width : 0;
+@@ -745,7 +750,7 @@ export function createMobilePerfManager(env = {}) {
+       currentDpr,
+       maxTargetDpr,
+       grassCount: getTargetGrassCount(),
+-      shadowSize: p.shadowSize,
++      shadowSize: p.castShadows === false ? 0 : p.shadowSize,
+       fpsCap,
+     };
+   }
+diff --git a/nextgen_pipeline.js b/nextgen_pipeline.js
+index 46461c0..578fd28 100644
+--- a/nextgen_pipeline.js
++++ b/nextgen_pipeline.js
+@@ -1544,6 +1544,9 @@ export function createNextGenAssetLoader(config = {}) {
+     ktx2TranscoderPath = './vendor/basis/',
+     dracoDecoderPath = './vendor/draco/',
+     addonsBasePath = './vendor/three/addons/loaders/',
++    // The build does not ship vendor/three/addons/loaders/ (the built-in GLB parser below is used), so probing
++    // for the optional loaders only produced three 404s on every boot. Pass `addonsShipped: true` once they ship.
++    addonsShipped = false,
+     fetchImpl = typeof globalThis?.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null,
+   } = config;
+ 
+@@ -1557,6 +1560,7 @@ export function createNextGenAssetLoader(config = {}) {
+   async function tryInitOptionalAddons() {
+     if (addonsProbed) return;
+     addonsProbed = true;
++    if (!addonsShipped) return;
+ 
+     const base = addonsBasePath.endsWith('/') ? addonsBasePath : `${addonsBasePath}/`;
+ 
+diff --git a/painterly_gfx.js b/painterly_gfx.js
+index 31e8a4d..df5b018 100644
+--- a/painterly_gfx.js
++++ b/painterly_gfx.js
+@@ -907,7 +907,7 @@ export function createPainterlyGfxManager(env = {}) {
+ 
+   function setDetailLevel(tier = 'ultra', liteLevel = 0) {
+     if (liteLevel >= 2) detailLevel = 0.0;
+-    else if (liteLevel === 1) detailLevel = 0.35;
++    else if (liteLevel === 1 || tier === 'battery') detailLevel = 0.35;   // Battery Saver = Lite 1 decor
+     else if (tier === 'balanced') detailLevel = 0.72;
+     else detailLevel = 1.0;
+ 
+diff --git a/style.css b/style.css
+index b6c93da..f083033 100644
+--- a/style.css
++++ b/style.css
+@@ -959,7 +959,8 @@ body:not(.hud-settings-open) #hud .ctrl-hud-btn {
+ }
+ .web-play-cta b { display: block; font: 700 13.5px/1.1 var(--fd, 'Fredoka', sans-serif); color: #fff; }
+ .web-play-cta small { display: block; font: 800 10.5px/1.1 var(--fb, 'Nunito', sans-serif); color: #a8f09c; }
+-html.is-native-cap .web-play-cta { display: none !important; }
++html.is-native-cap .web-play-cta,
++html.is-ios .web-play-cta { display: none !important; }
+ html.is-mobile-touch .web-play-cta {
+   left: max(12px, env(safe-area-inset-left, 0px));
+   bottom: max(92px, calc(env(safe-area-inset-bottom, 0px) + 92px));
+diff --git a/sw.js b/sw.js
+index 8514a80..e5fc1e9 100644
+--- a/sw.js
++++ b/sw.js
+@@ -1,5 +1,5 @@
+ /* Hue & Seek — Mobile PWA & Offline Service Worker */
+-const CACHE_NAME = 'hueseek-mobile-v34';
++const CACHE_NAME = 'hueseek-mobile-v35';
+ 
+ const CORE_SHELL = [
+   './',
+@@ -19,6 +19,10 @@ const CORE_SHELL = [
+   './hue_layer.css',
+   './status_fx.css',
+   './cloud_save.css',
++  './end_cinematic.css',
++  './assets/fonts/fonts.css',
++  './assets/fonts/fredoka.woff2',
++  './assets/fonts/nunito.woff2',
+   './main.js',
+   './hue_layer.js',
+   './status_fx.js',
+@@ -51,8 +55,26 @@ const CORE_SHELL = [
+   './world/meadow_underground.js',
+   './world/meadow_features.js',
+   './maps/world_interactives.js',
++  './quick_mode.js',
++  './genre_king.js',
++  './painterly_gfx.js',
++  './tier1_visuals.js',
++  './nextgen_pipeline.js',
++  './end_cinematic.js',
+   './vendor/photon-realtime.esm.js',
+   './vendor/three/three.module.js',
++  './vendor/three/addons/postprocessing/EffectComposer.js',
++  './vendor/three/addons/postprocessing/MaskPass.js',
++  './vendor/three/addons/postprocessing/OutputPass.js',
++  './vendor/three/addons/postprocessing/Pass.js',
++  './vendor/three/addons/postprocessing/RenderPass.js',
++  './vendor/three/addons/postprocessing/ShaderPass.js',
++  './vendor/three/addons/postprocessing/UnrealBloomPass.js',
++  './vendor/three/addons/shaders/CopyShader.js',
++  './vendor/three/addons/shaders/LuminosityHighPassShader.js',
++  './vendor/three/addons/shaders/OutputShader.js',
++  './vendor/three/addons/geometries/RoundedBoxGeometry.js',
++  './vendor/three/addons/utils/BufferGeometryUtils.js',
+   './vendor/three-mesh-bvh/index.module.js',
+   './assets/app_icons/icon-192.png',
+   './assets/app_icons/icon-512.png',
+diff --git a/tier1_visuals.js b/tier1_visuals.js
+index 0d192a1..2a6e123 100644
+--- a/tier1_visuals.js
++++ b/tier1_visuals.js
+@@ -1782,13 +1782,13 @@ export function createTier1VisualsManager(env = {}) {
+   // =========================================================================
+   function setDetailLevel(tier = 'ultra', liteLevel = 0) {
+     if (liteLevel >= 2) detailLevel = 0.0;
+-    else if (liteLevel === 1) detailLevel = 0.45;
++    else if (liteLevel === 1 || tier === 'battery') detailLevel = 0.45;   // Battery Saver = Lite 1 decor
+     else if (tier === 'balanced') detailLevel = 0.78;
+     else detailLevel = 1.0;
+ 
+     // Lite Tier 2 disables hero ink outlines cleanly (0.0)
+     if (liteLevel >= 2) setOutlineScale(0.0);
+-    else if (liteLevel === 1) setOutlineScale(0.75);
++    else if (liteLevel === 1 || tier === 'battery') setOutlineScale(0.75);
+     else if (tier === 'balanced') setOutlineScale(0.90);
+     else setOutlineScale(1.0);
+ 
+-- 
+2.43.0
+

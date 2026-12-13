@@ -1,0 +1,991 @@
+diff --git a/ai_brains.js b/ai_brains.js
+index 3411be2..fe4e42f 100644
+--- a/ai_brains.js
++++ b/ai_brains.js
+@@ -231,6 +231,9 @@ function pickWeightedTopK(sortedItems, k, scoreFn) {
+   return sortedItems[n - 1];
+ }
+ 
++// Kept apart from the imports at the top: the spot test is shared with the hider's Spot chip (core_hud.js).
++import { judgeDisguiseSpot } from './disguise_spot.js?v=1';
++
+ function normAng(a) {
+   while (a > Math.PI) a -= Math.PI * 2;
+   while (a < -Math.PI) a += Math.PI * 2;
+@@ -2435,6 +2438,46 @@ export function createAIManager(env) {
+     if (setMarkFn) setMarkFn(s, null);
+   }
+ 
++  // ⚡ Quick early pass: a 30 s hunt is too short to wait for the proximity heartbeat by chance, so once per round the
++  // patrolling bot seeker nearest the human hider walks a line that brushes past them (closest approach ~3-4 m, a
++  // goal beside-and-beyond them — never at them). Whether it notices them is up to the normal sight rules.
++  // env.earlyPassTarget() returns the hider to pass (or null when there should be no pass: not Quick, wrong phase...).
++  const EARLY_PASS_WINDOW_SEC = [0.5, 7];  // hunt seconds in which the pass may be assigned (it lands by ~10-15 s)
++  const EARLY_PASS_SIDE_M = 4.2;           // goal offset beside the hider...
++  const EARLY_PASS_BEYOND_M = 4.5;         // ...and past them along the approach line
++  function pickEarlyPassGoal(s) {
++    const ai = s.userData.ai;
++    const el = ai.huntElapsed || 0;
++    if (el < EARLY_PASS_WINDOW_SEC[0] || el > EARLY_PASS_WINDOW_SEC[1] || ai.state !== 'patrol') return null;
++    const target = env.earlyPassTarget ? env.earlyPassTarget() : null;
++    if (!target) return null;
++    const seekers = env.G.seekers || [];
++    let nearest = null, nearestD = Infinity;
++    for (const o of seekers) {
++      const oai = o?.userData?.ai;
++      if (!oai || o.userData?.actor?.isRemote || o.userData?.actor?.eliminated) continue;
++      if (oai.earlyPassTaken) return null; // one pass per round (seeker brains are rebuilt every round)
++      if (oai.state !== 'patrol') continue;
++      const d = Math.hypot(o.position.x - target.position.x, o.position.z - target.position.z);
++      if (d < nearestD) { nearestD = d; nearest = o; }
++    }
++    if (nearest !== s) return null;
++    ai.earlyPassTaken = true;
++    if (nearestD < 7) return null; // already close: the heartbeat moment needs no help
++    const dx = (target.position.x - s.position.x) / nearestD, dz = (target.position.z - s.position.z) / nearestD;
++    const side = Math.random() < 0.5 ? 1 : -1;
++    for (const sgn of [side, -side]) {
++      const gx = target.position.x - dz * sgn * EARLY_PASS_SIDE_M + dx * EARLY_PASS_BEYOND_M;
++      const gz = target.position.z + dx * sgn * EARLY_PASS_SIDE_M + dz * EARLY_PASS_BEYOND_M;
++      const g = snapToWalkableGoal(gx, gz, target.userData.groundY || 0, 2.4);
++      if (g && Math.hypot(g.x - target.position.x, g.z - target.position.z) > 2.8) {
++        g._earlyPass = true;
++        return g;
++      }
++    }
++    return null;
++  }
++
+   // Independent Patrol Node Selector using private personalVisited, archetype affinities,
+   // live 13m peer separation (both position & goal!), and weighted Top-4 choice.
+   function pickSmartPatrolZone(s) {
+@@ -2734,7 +2777,7 @@ export function createAIManager(env) {
+       if (env.G.mode === 'seek') {
+         if (allowSpottedFeedLine(spotter, hider, now)) env.pushFeed('👀', `<b>${escHtml(spotter.userData.actor?.name || 'Ally')}</b> <span class="ai-tag">AI</span> spotted a disguised <b>${escHtml(pLabel)}</b>!`, 'info');
+       } else if (hider === env.G.player) {
+-        env.hint(`👀 ${spotter.userData.actor?.name || 'Seeker'} spotted you (${pLabel}) — break line of sight!`, 2000);
++        env.hint(`👀 ${spotter.userData.actor?.name || 'Seeker'} spotted you (${pLabel}) — break line of sight!`, 2000, 'danger');
+       }
+     }
+ 
+@@ -3018,12 +3061,7 @@ export function createAIManager(env) {
+         } else if (hu.specialMode === 'tub' || hu.specialMode === 'hook' || hu.specialMode === 'custom_spot') {
+           rate = (justRotated ? 0.65 : 0.015) * close * focus;
+         } else {
+-          const natural = env.SLOTS.some((q) =>
+-            q.id === hu.propId &&
+-            Math.hypot(q.x - h.position.x, q.z - h.position.z) < 0.82 &&
+-            (env.ROUND_PROPS.has(hu.propId) || Math.abs(normAng(q.rot - h.rotation.y)) < 0.52)
+-          );
+-          const hasTwin = env.realProps.some((r) => r.id === hu.propId && r.pos.distanceTo(h.position) < (isAnimalDisguise ? 9.5 : 4.2));
++          const { natural, hasTwin } = judgeDisguiseSpot(hu.propId, h.position, h.rotation.y, isAnimalDisguise, env);
+           let odd = natural ? 0.018 : hasTwin ? (isAnimalDisguise ? 0.035 : 0.13) : (isAnimalDisguise ? 0.18 : 0.38);
+ 
+           const hy = (hu.groundY || 0) + (hu.specialY || 0);
+@@ -3370,7 +3408,7 @@ export function createAIManager(env) {
+             if (tgt === env.G.player && env.G.mode === 'hide') {
+               const KIT = env.getKit();
+               const lbl = knownProp && KIT.props[knownProp] ? KIT.props[knownProp].label.toLowerCase() : null;
+-              env.hint(lbl ? `🔎 Lost line of sight! They're checking every ${lbl} nearby — morph if safe!` : '🔎 You broke line of sight!', 2100);
++              env.hint(lbl ? `🔎 Lost line of sight! They're checking every ${lbl} nearby — morph if safe!` : '🔎 You broke line of sight!', 2100, 'danger');
+             }
+             ai.target = null;
+           }
+@@ -3540,6 +3578,12 @@ export function createAIManager(env) {
+     } else {
+       // PATROL: Independent multi-archetype exploration of backyards, alleys, deep rooms & perimeters!
+       speed = cfg.patrolSpeed * ai.paceMul;
++      const passGoal = pickEarlyPassGoal(s);
++      if (passGoal) {
++        ai.goal = passGoal;
++        ai.zoneKey = null; // not an exploration node: nothing to mark visited or blacklist
++        resetBotProgress(s, ai);
++      }
+       if (!ai.goal) {
+         ai.goal = pickSmartPatrolZone(s);
+         resetBotProgress(s, ai);
+@@ -3609,7 +3653,8 @@ export function createAIManager(env) {
+           ai.personalVisited.set(ai.zoneKey, now);
+           TEAM_INTEL.visitedZones.set(ai.zoneKey, now);
+         }
+-        const doSweep = Math.random() < cfg.sweepChance;
++        // The early pass walks on by: sweeping the spot right beside the hider would turn the pass into a search.
++        const doSweep = !ai.goal._earlyPass && Math.random() < cfg.sweepChance;
+         const g = ai.goal.clone();
+         ai.goal = null;
+         if (doSweep) {
+diff --git a/core_hud.css b/core_hud.css
+new file mode 100644
+index 0000000..1a39db7
+--- /dev/null
++++ b/core_hud.css
+@@ -0,0 +1,264 @@
++/* ==========================================================================
++ * Hue & Seek — core phone HUD feel (core_hud.css, state set by core_hud.js)
++ *  1. Hold-to-leave ✕ (every mode)
++ *  2. ⚡ Quick fixed HUD slots (#hud.qhud): every button has ONE fixed rect; buttons only appear or disappear,
++ *     nothing reflows when the hider morphs, locks or walks up to an interactable. All targets >= 44 px and
++ *     nothing tappable in the left 45 % of the screen (the move stick's zone).
++ *  3. ⚡ Quick Spot chip
++ * ========================================================================== */
++
++/* 1. Hold-to-leave ✕ ---------------------------------------------------- */
++#btnQuit.hold-leave {
++  position: relative;
++}
++#btnQuit .hold-ring {
++  position: absolute;
++  inset: -3px;
++  width: calc(100% + 6px);
++  height: calc(100% + 6px);
++  pointer-events: none;
++  transform: rotate(-90deg);
++}
++#btnQuit .hold-ring circle {
++  fill: none;
++  stroke: #e0574c;
++  stroke-width: 3.5;
++  stroke-linecap: round;
++  stroke-dasharray: 126;
++  stroke-dashoffset: 126;
++  opacity: 0;
++}
++#btnQuit.holding .hold-ring circle {
++  opacity: 1;
++  stroke-dashoffset: 0;
++  transition: stroke-dashoffset var(--hold-ms, 600ms) linear;
++}
++
++/* >= 44 px hit area on phones too (was 34 px); the Quick Settings button and HP pill shift right to make room. */
++html.is-mobile-touch #hud #btnQuit {
++  width: 44px;
++  height: 44px;
++  font-size: 16px;
++}
++html.is-mobile-touch #hud #btnHudQuickSettings {
++  left: max(64px, calc(env(safe-area-inset-left, 0px) + 64px)) !important;
++}
++html.is-mobile-touch #hud #hpBox {
++  left: max(106px, calc(env(safe-area-inset-left, 0px) + 106px)) !important;
++}
++
++/* 2. ⚡ Quick fixed slots ------------------------------------------------- */
++/* Top row: ✕ and Quick Settings move to the right (where Ping/Emote were); a spacer keeps the timer centred. */
++html.is-mobile-touch #hud.qhud .top::before {
++  content: '';
++  flex: 0 0 44px;
++}
++html.is-mobile-touch #hud.qhud #btnQuit {
++  position: absolute;
++  top: calc(env(safe-area-inset-top, 0px) + 6px);
++  right: calc(env(safe-area-inset-right, 0px) + 128px);
++  left: auto;
++  margin: 0;
++  z-index: 44;
++}
++html.is-mobile-touch #hud.qhud #btnHudQuickSettings {
++  left: auto !important;
++  right: max(180px, calc(env(safe-area-inset-right, 0px) + 180px)) !important;
++  top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
++  width: 44px !important;
++  height: 44px !important;
++}
++html.is-mobile-touch #hud.qhud #hpBox {
++  left: max(64px, calc(env(safe-area-inset-left, 0px) + 64px)) !important;
++}
++
++/* Off in Quick: everything beyond the core verbs. */
++html.is-mobile-touch #hud.qhud #btnBoop,
++html.is-mobile-touch #hud.qhud #btnTrickDecoy,
++html.is-mobile-touch #hud.qhud #btnTrickTaunt,
++html.is-mobile-touch #hud.qhud #btnHueRepaint,
++html.is-mobile-touch #hud.qhud #btnSquadPing,
++html.is-mobile-touch #hud.qhud #btnEmoteToggle,
++html.is-mobile-touch #hud.qhud #hsEmoteBar,
++html.is-mobile-touch #hud.qhud #btnGadgetBomb,
++html.is-mobile-touch #hud.qhud #elemGunHudPill,
++html.is-mobile-touch #hud.qhud #chips .chip:nth-child(n + 4),
++html.is-mobile-touch #hud.qhud[data-qrole="seek"] #btnInteract,
++html.is-mobile-touch #hud.qhud[data-qrole="seek"] #btnSample,
++html.is-mobile-touch #hud.qhud[data-qrole="seek"] #btnFreeze,
++html.is-mobile-touch #hud.qhud[data-qrole="seek"] #btnPosLock,
++html.is-mobile-touch #hud.qhud[data-qrole="hide"] #btnFire {
++  display: none !important;
++}
++
++/* Morph/Unmorph is one toggle slot: Morph while undisguised, Unmorph (the old "Spirit" button) while disguised. */
++html.is-mobile-touch #hud.qhud.qdisguised #btnSample,
++html.is-mobile-touch #hud.qhud:not(.qdisguised) #btnUndisguise {
++  display: none !important;
++}
++html.is-mobile-touch #hud.qhud #btnUndisguise > span:not(.ic) {
++  font-size: 0 !important;
++}
++html.is-mobile-touch #hud.qhud #btnUndisguise > span:not(.ic)::after {
++  content: 'Unmorph';
++  font-size: 10px;
++}
++
++/* One contextual slot: Interact > Lock > Rotate (core_hud.js picks data-qctx). */
++html.is-mobile-touch #hud.qhud:not([data-qctx="interact"]) #btnInteract,
++html.is-mobile-touch #hud.qhud:not([data-qctx="lock"]) #btnPosLock,
++html.is-mobile-touch #hud.qhud:not([data-qctx="rotate"]) #btnFreeze {
++  display: none !important;
++}
++
++/* The containers become full-HUD layers so each button can sit at its own absolute slot. */
++html.is-mobile-touch #hud.qhud .actions,
++html.is-mobile-touch #hud.qhud #hiderTricksBar:not(.hidden),
++html.is-mobile-touch #hud.qhud #seekerGadgetsBar:not(.hidden) {
++  position: absolute !important;
++  inset: 0 !important;
++  width: auto !important;
++  max-width: none !important;
++  height: auto !important;
++  display: block !important;
++  margin: 0 !important;
++  padding: 0 !important;
++  transform: none !important;
++  background: none !important;
++  border: 0 !important;
++  box-shadow: none !important;
++  backdrop-filter: none !important;
++  -webkit-backdrop-filter: none !important;
++  pointer-events: none !important;
++}
++html.is-mobile-touch #hud.qhud .actions > .act,
++html.is-mobile-touch #hud.qhud #btnTrickSmoke,
++html.is-mobile-touch #hud.qhud #btnGadgetPulse {
++  position: absolute !important;
++  left: auto !important;
++  top: auto !important;
++  margin: 0 !important;
++  pointer-events: auto;
++}
++
++/* Hider slots (right thumb): Jump bottom-right, Morph/Unmorph to its left, context above Jump, Dash above Morph. */
++html.is-mobile-touch #hud.qhud[data-qrole="hide"] #btnJump {
++  right: calc(env(safe-area-inset-right, 0px) + 16px);
++  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
++  width: 70px;
++  height: 70px;
++}
++html.is-mobile-touch #hud.qhud #btnSample,
++html.is-mobile-touch #hud.qhud #btnUndisguise,
++html.is-mobile-touch #hud.qhud #btnUndisguise.small-act {
++  right: calc(env(safe-area-inset-right, 0px) + 100px);
++  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
++  width: 70px;
++  height: 70px;
++}
++html.is-mobile-touch #hud.qhud #btnInteract,
++html.is-mobile-touch #hud.qhud #btnPosLock,
++html.is-mobile-touch #hud.qhud #btnFreeze {
++  right: calc(env(safe-area-inset-right, 0px) + 22px);
++  bottom: calc(env(safe-area-inset-bottom, 0px) + 100px);
++  width: 58px !important;
++  min-width: 58px !important;
++  max-width: 58px !important;
++  height: 58px !important;
++  border-radius: 50%;
++}
++html.is-mobile-touch #hud.qhud #btnTrickSmoke {
++  right: calc(env(safe-area-inset-right, 0px) + 106px) !important;
++  bottom: calc(env(safe-area-inset-bottom, 0px) + 100px) !important;
++  width: 58px !important;
++  min-width: 58px !important;
++  max-width: 58px !important;
++  height: 58px !important;
++  flex: none !important;
++}
++
++/* Quick-morph chips: at most 3, a fixed column left of the cluster (each chip keeps its own row). */
++html.is-mobile-touch #hud.qhud #chips {
++  left: auto !important;
++  top: auto !important;
++  right: calc(env(safe-area-inset-right, 0px) + 184px) !important;
++  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px) !important;
++  display: flex !important;
++  flex-direction: column-reverse !important;
++  flex-wrap: nowrap !important;
++  align-items: flex-end !important;
++  gap: 6px !important;
++  max-width: 136px !important;
++}
++html.is-mobile-touch #hud.qhud #chips .chip {
++  height: 44px !important;
++  max-width: 136px !important;
++  min-width: 44px;
++}
++
++/* Seeker slots: Fire bottom-right, Jump above it, Pulse to its left. */
++html.is-mobile-touch #hud.qhud[data-qrole="seek"] #btnFire {
++  right: calc(env(safe-area-inset-right, 0px) + 16px);
++  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
++  width: 88px;
++  height: 88px;
++}
++html.is-mobile-touch #hud.qhud[data-qrole="seek"] #btnJump {
++  right: calc(env(safe-area-inset-right, 0px) + 30px);
++  bottom: calc(env(safe-area-inset-bottom, 0px) + 116px);
++  width: 60px !important; /* beats the seeker cluster's .actions:has(#btnFire) size rule */
++  height: 60px !important;
++}
++html.is-mobile-touch #hud.qhud #btnGadgetPulse {
++  right: calc(env(safe-area-inset-right, 0px) + 118px) !important;
++  bottom: calc(env(safe-area-inset-bottom, 0px) + 22px) !important;
++  width: 64px !important;
++  min-width: 64px !important;
++  max-width: 64px !important;
++  height: 64px !important;
++  flex: none !important;
++}
++
++/* Ghost / spectator bar buttons keep a 44 px target too. */
++html.is-mobile-touch #hud.qhud .spec-btn {
++  min-height: 44px;
++  min-width: 44px;
++}
++
++/* 3. ⚡ Quick Spot chip (hide prep, disguised; hidden while a seeker can see you) -------------------------- */
++.spot-chip {
++  position: absolute;
++  left: 50%;
++  top: calc(env(safe-area-inset-top, 0px) + 104px);
++  transform: translateX(-50%);
++  display: inline-flex;
++  align-items: baseline;
++  gap: 6px;
++  padding: 5px 12px;
++  border-radius: 999px;
++  background: rgba(255, 248, 234, 0.94);
++  box-shadow: 0 3px 0 rgba(60, 70, 50, 0.22);
++  font: 800 12px var(--fb, 'Nunito', system-ui, sans-serif);
++  color: #33402f;
++  pointer-events: none;
++  z-index: 6;
++  white-space: nowrap;
++}
++.spot-chip.hidden {
++  display: none;
++}
++.spot-chip b {
++  font-family: var(--fd, inherit);
++  font-size: 14px;
++}
++.spot-chip small {
++  font-size: 10.5px;
++  font-weight: 800;
++  opacity: 0.75;
++}
++.spot-chip[data-rating="perfect"] { box-shadow: 0 3px 0 rgba(60, 70, 50, 0.22), inset 0 0 0 2px #6bbf59; }
++.spot-chip[data-rating="perfect"] b { color: #3f8f33; }
++.spot-chip[data-rating="good"] { box-shadow: 0 3px 0 rgba(60, 70, 50, 0.22), inset 0 0 0 2px #e8a33d; }
++.spot-chip[data-rating="good"] b { color: #b06f12; }
++.spot-chip[data-rating="exposed"] { box-shadow: 0 3px 0 rgba(60, 70, 50, 0.22), inset 0 0 0 2px #d9534f; }
++.spot-chip[data-rating="exposed"] b { color: #c0392b; }
+diff --git a/core_hud.js b/core_hud.js
+new file mode 100644
+index 0000000..4aec4ab
+--- /dev/null
++++ b/core_hud.js
+@@ -0,0 +1,159 @@
++/* Hue & Seek — core phone HUD feel (core_hud.js)
++ *
++ *  • Hold-to-leave ✕ (every mode): one brush of the quit button used to leave a live match instantly.
++ *  • ⚡ Quick fixed HUD slots: this module only sets state on #hud (class `qhud` + data attributes); core_hud.css
++ *    places every button at a fixed slot and hides the rest, so nothing moves when the hider morphs, locks or
++ *    walks up to an interactable (the old flex cluster re-wrapped and the next "Jump" press landed on another button).
++ *  • ⚡ Quick Spot chip during the hide prep: "Spot: Perfect / Good / Exposed" from the same test the seeker bots use.
++ */
++
++import { isQuickMatch } from './quick_mode.js?v=1';
++import { judgeDisguiseSpot } from './disguise_spot.js?v=1';
++
++export const LEAVE_HOLD_MS = 600;
++
++// ✕ leaves only after a LEAVE_HOLD_MS hold (a ring fills meanwhile); a shorter press just explains the hold.
++export function wireHoldToLeave(btn, { onPress, onLeave, hint }) {
++  if (!btn || btn.dataset.holdToLeave) return;
++  btn.dataset.holdToLeave = '1';
++  btn.classList.add('hold-leave');
++  btn.style.setProperty('--hold-ms', `${LEAVE_HOLD_MS}ms`);
++  btn.setAttribute('aria-label', 'Hold to leave');
++  btn.insertAdjacentHTML('beforeend', '<svg class="hold-ring" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="20"></circle></svg>');
++  let timer = 0, ptr = null;
++  const reset = () => {
++    clearTimeout(timer);
++    timer = 0;
++    ptr = null;
++    btn.classList.remove('holding');
++  };
++  btn.addEventListener('pointerdown', (e) => {
++    e.stopPropagation();
++    e.preventDefault();
++    if (ptr !== null) return;
++    ptr = e.pointerId;
++    try { btn.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
++    onPress?.();
++    btn.classList.add('holding');
++    timer = setTimeout(() => {
++      reset();
++      onLeave();
++    }, LEAVE_HOLD_MS);
++  });
++  const release = (e) => {
++    if (ptr === null || e.pointerId !== ptr) return;
++    const early = !!timer;
++    reset();
++    if (early) hint?.('Hold ✕ to leave', 1300);
++  };
++  btn.addEventListener('pointerup', release);
++  btn.addEventListener('pointercancel', release);
++}
++
++const SPOT_COPY = {
++  perfect: { word: 'Perfect', why: 'right where it belongs' },
++  good: { word: 'Good', why: 'a twin is nearby' },
++  exposed: { word: 'Exposed', why: 'no twin nearby' },
++};
++const SPOT_CHECK_SEC = 0.2;
++const SEEKER_SIGHT_M = 22.5; // the bots' longest sight range (ai_brains)
++// A firm push on the stick while Locked releases the lock (the slot shows Rotate while locked, Jump also unlocks).
++const STICK_UNLOCK = 0.5;
++
++// env: { G, SLOTS, ROUND_PROPS, realProps, getKit, lineOfSight, centerOf, getStick, unlockPos }
++export function createCoreHud(env) {
++  let hudEl = null, chipEl = null;
++  let spotT = 0, spotKey = '', lastAt = 0;
++  const last = { on: null, role: null, ctx: null, dis: null };
++
++  function ensureChip() {
++    if (chipEl || !hudEl) return chipEl;
++    chipEl = document.createElement('div');
++    chipEl.id = 'spotChip';
++    chipEl.className = 'spot-chip hidden';
++    chipEl.setAttribute('aria-live', 'polite');
++    hudEl.appendChild(chipEl);
++    return chipEl;
++  }
++
++  function setSpotChip(rating) {
++    const key = rating || '';
++    if (key === spotKey) return;
++    spotKey = key;
++    const el = ensureChip();
++    if (!el) return;
++    el.classList.toggle('hidden', !rating);
++    if (!rating) return;
++    const c = SPOT_COPY[rating];
++    el.dataset.rating = rating;
++    el.innerHTML = `Spot: <b>${c.word}</b><small>${c.why}</small>`;
++  }
++
++  // Same rating the bots read off a still disguise (ai_brains: natural slot < twin nearby < odd).
++  function rateSpot(p) {
++    const u = p.userData;
++    if (u.specialMode) return 'perfect';
++    const kit = env.getKit ? env.getKit() : null;
++    const isAnimal = !!kit?.props?.[u.propId]?.isAnimal;
++    const { natural, hasTwin } = judgeDisguiseSpot(u.propId, p.position, p.rotation.y, isAnimal, env);
++    return natural ? 'perfect' : hasTwin ? 'good' : 'exposed';
++  }
++
++  function anySeekerSees(p) {
++    const target = env.centerOf(p);
++    for (const s of env.G.seekers || []) {
++      if (!s || s.userData?.actor?.eliminated) continue;
++      if (Math.hypot(s.position.x - p.position.x, s.position.z - p.position.z) > SEEKER_SIGHT_M) continue;
++      const eye = { x: s.position.x, y: (s.userData.groundY || 0) + 1.25 + (s.userData.jy || 0), z: s.position.z };
++      if (env.lineOfSight(eye, target)) return true;
++    }
++    return false;
++  }
++
++  function updateSpotChip(G, disguised, dt) {
++    const show = G.mode === 'hide' && G.phase === 'hide' && disguised && !G.spectating && !G.ghost;
++    if (!show) { spotT = 0; setSpotChip(null); return; }
++    spotT -= dt;
++    if (spotT > 0) return;
++    spotT = SPOT_CHECK_SEC;
++    setSpotChip(anySeekerSees(G.player) ? null : rateSpot(G.player));
++  }
++
++  function setState(on, role, ctx, dis) {
++    if (last.on !== on) { last.on = on; hudEl.classList.toggle('qhud', on); }
++    if (last.role !== role) { last.role = role; hudEl.dataset.qrole = role; }
++    if (last.ctx !== ctx) { last.ctx = ctx; hudEl.dataset.qctx = ctx; }
++    if (last.dis !== dis) { last.dis = dis; hudEl.classList.toggle('qdisguised', dis); }
++  }
++
++  function update() {
++    if (typeof document === 'undefined') return;
++    const nowMs = performance.now();
++    const dt = lastAt ? Math.min(0.25, (nowMs - lastAt) / 1000) : 0.016;
++    lastAt = nowMs;
++    if (!hudEl) hudEl = document.getElementById('hud');
++    if (!hudEl) return;
++    const G = env.G;
++    const p = G.player;
++    const on = document.documentElement.classList.contains('is-mobile-touch') && isQuickMatch() && !!p && !G.over &&
++      !G.isTutorial && (G.mode === 'hide' || G.mode === 'seek') && G.phase !== 'menu';
++    if (!on) {
++      setState(false, '', 'none', false);
++      setSpotChip(null);
++      return;
++    }
++    const u = p.userData || {};
++    const disguised = !!(u.propId || u.specialMode);
++    // One contextual hider slot, highest priority first: Interact > Lock > Rotate (Rotate takes the slot once locked).
++    let ctx = 'none';
++    if (G.mode === 'hide' && !G.spectating) {
++      if (G.nearInteract && !G.ghost) ctx = 'interact';
++      else if (disguised) ctx = G.posLocked ? 'rotate' : 'lock';
++      if (G.posLocked && env.getStick() > STICK_UNLOCK) env.unlockPos();
++    }
++    setState(true, G.mode, ctx, disguised);
++    updateSpotChip(G, disguised, dt);
++  }
++
++  return { update };
++}
+diff --git a/disguise_spot.js b/disguise_spot.js
+new file mode 100644
+index 0000000..326a8fa
+--- /dev/null
++++ b/disguise_spot.js
+@@ -0,0 +1,24 @@
++/* Hue & Seek — the "is this a believable spot for this prop?" test (disguise_spot.js)
++ *
++ * Shared by the seeker bots (ai_brains.js, how fast a still disguise draws their eye) and the hider's ⚡ Quick
++ * Spot chip (core_hud.js), so the chip can never tell a player something the bots disagree with.
++ */
++
++function normAng(a) {
++  while (a > Math.PI) a -= Math.PI * 2;
++  while (a < -Math.PI) a += Math.PI * 2;
++  return a;
++}
++
++// natural: standing on a hiding slot made for this prop (and facing its way, unless it is a round prop that looks the
++// same from every side). hasTwin: a real copy of the prop stands close by (animals roam in herds, so a wider radius).
++// world = { SLOTS, ROUND_PROPS, realProps } as main.js builds them.
++export function judgeDisguiseSpot(propId, pos, rotY, isAnimal, world) {
++  const natural = world.SLOTS.some((q) =>
++    q.id === propId &&
++    Math.hypot(q.x - pos.x, q.z - pos.z) < 0.82 &&
++    (world.ROUND_PROPS.has(propId) || Math.abs(normAng(q.rot - rotY)) < 0.52)
++  );
++  const hasTwin = world.realProps.some((r) => r.id === propId && r.pos.distanceTo(pos) < (isAnimal ? 9.5 : 4.2));
++  return { natural, hasTwin };
++}
+diff --git a/genre_king.js b/genre_king.js
+index 9fd8f47..85e1897 100644
+--- a/genre_king.js
++++ b/genre_king.js
+@@ -457,10 +457,10 @@ export function createGenreKingManager(env = {}) {
+       addWantedStar(rescuer, 'Hero Rescue');
+       env.progression?.recordPersonaStat?.('rescues', 1);
+       env.progression?.awardTokens?.('hero_rescue', 50, `🦸 HERO RESCUE! Freed ${vName}! +50 🪙`, 55);
+-      env.hint?.(`🦸 HERO RESCUE! You freed ${vName}! (+50 🪙)`, 2200);
++      env.hint?.(`🦸 HERO RESCUE! You freed ${vName}! (+50 🪙)`, 2200, 'reward');
+       env.addCamTrauma?.(0.32);
+     } else if (ch === G?.player) {
+-      env.hint?.(`🫧 ${rName} popped your Bubble! RUN!`, 2200);
++      env.hint?.(`🫧 ${rName} popped your Bubble! RUN!`, 2200, 'danger');
+     }
+     if (!fromNet && env.MP && env.MP.isLiveSession()) {
+       env.MP.broadcastGadget({
+diff --git a/hider_tricks.js b/hider_tricks.js
+index 253ae53..a744413 100644
+--- a/hider_tricks.js
++++ b/hider_tricks.js
+@@ -1378,7 +1378,7 @@ export function createHiderTricksManager(env) {
+       env.recordStat?.(ch, 'smokeEscapes', 1);
+       if (ch === env.G?.player) {
+         env.awardTokens?.('smoke_juke', 15, '🌸 Petal Dash Escape! +15 🪙');
+-        env.hint?.('🌸 Petal Dash Escape! +15 Spirit Tokens', 1500);
++        env.hint?.('🌸 Petal Dash Escape! +15 Spirit Tokens', 1500, 'reward');
+       }
+     } else if (ch === env.G?.player) {
+       env.hint?.('🌸 Petal Dash! Smoke screen & speed boost!', 1250);
+@@ -1468,11 +1468,11 @@ export function createHiderTricksManager(env) {
+       if (ch === env.G?.player) {
+         const dRound = Math.max(1, Math.round(minDist));
+         env.awardTokens?.('close_taunt', 30, `🔔 Daredevil Whistle (${dRound}m from Seeker)! 3× Bonus +30 🪙`);
+-        env.hint?.('🔔 Daredevil Whistle! +30 Spirit Tokens (Seeker nearby!)', 1900);
++        env.hint?.('🔔 Daredevil Whistle! +30 Spirit Tokens (Seeker nearby!)', 1900, 'reward');
+       }
+     } else if (ch === env.G?.player) {
+       env.awardTokens?.('taunt', 10, '🎵 Playful Whistle! +10 🪙');
+-      env.hint?.('🎵 Whistle! +10 Spirit Tokens', 1400);
++      env.hint?.('🎵 Whistle! +10 Spirit Tokens', 1400, 'reward');
+     }
+ 
+     // Subtle atmospheric feedback for local Seeker when a Hider whistles nearby
+@@ -1496,7 +1496,7 @@ export function createHiderTricksManager(env) {
+     env.ripple?.(h.position, 1.15);
+ 
+     if (h === env.G?.player && !env.G?.spectating) {
+-      env.hint?.('✨ Spirit giggle! Nearby seekers heard a soft chime…', 1750);
++      env.hint?.('✨ Spirit giggle! Nearby seekers heard a soft chime…', 1750, 'danger');
+     }
+   }
+ 
+@@ -2010,7 +2010,7 @@ export function createHiderTricksManager(env) {
+           if (h === G.player && !G.spectating && st.giggleTimer <= GIGGLE_WARN_SEC && !st.giggleWarned) {
+             st.giggleWarned = true;
+             synthGiggleWarn();
+-            env.hint?.('🔔 Auto-giggle in 5s — press [T] to whistle for 3× bonus or reposition!', 2600);
++            env.hint?.('🔔 Auto-giggle in 5s — press [T] to whistle for 3× bonus or reposition!', 2600, 'danger');
+           }
+           if (st.giggleTimer <= 0) {
+             triggerAutoGiggle(h, st);
+diff --git a/index.html b/index.html
+index 6e6627e..adc74b5 100644
+--- a/index.html
++++ b/index.html
+@@ -39,6 +39,7 @@
+ <link rel="stylesheet" href="status_fx.css?v=1">
+ <link rel="stylesheet" href="cloud_save.css?v=2">
+ <link rel="stylesheet" href="end_cinematic.css?v=1">
++<link rel="stylesheet" href="core_hud.css?v=1">
+ <script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/", "three-mesh-bvh": "./vendor/three-mesh-bvh/index.module.js" } }</script>
+ </head>
+ <body>
+diff --git a/main.js b/main.js
+index 0a798a8..e94f79e 100644
+--- a/main.js
++++ b/main.js
+@@ -79,6 +79,7 @@ import {
+   QUICK_RULES, QUICK_MAP_ID, QUICK_COUNTDOWN_SEC, isQuickPreferred, setQuickPreferred, onQuickPreferenceChange,
+   preferredRules, setActiveRules, isQuickMatch, normalizeRules,
+ } from './quick_mode.js?v=1';
++import { createCoreHud, wireHoldToLeave } from './core_hud.js?v=1';
+ import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+ // BVH-accelerated raycasts: sight lines, camera bumps and water hits test a few triangles instead of whole buildings
+ THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+@@ -102,6 +103,7 @@ function trackNetEvent(k, props = {}) {
+ let hiderTricks = null, seekerGadgets = null, worldEvents = null, matchFlow = null, viralHighlights = null, progression = null, elementalGuns = null, hueLayer = null, statusFx = null, cloudSave = null, genreKing = null, painterlyGfx = null, tier1Visuals = null, nextGenBridge = null, nextGenAssets = null;
+ let mobileControls = null, mobileLobby = null, mobilePerf = null, seekerSkyDrop = null, tutorial = null;
+ let endRoundTO = 0, nonMasterEndTO = 0, nervesToastTO = 0;
++let quickRewardTally = null; // ⚡ Quick: rewards banked during the round, shown once on the results (getQuickXpLine)
+ 
+ let simClockOffset = 0;
+ const simNow = () => performance.now() + simClockOffset;
+@@ -4832,6 +4834,17 @@ const AI = createAIManager({
+   getNearestPot: (pos, maxDist) => (hueLayer ? hueLayer.getNearestPot(pos, maxDist) : null),
+   isPotActive: (id) => !!(hueLayer && hueLayer.isPotActive(id)),
+   getActiveDecoys: () => (hiderTricks && hiderTricks.getActiveDecoys ? hiderTricks.getActiveDecoys() : []),
++  // ⚡ Quick: the human hider one bot seeker brushes past early in the hunt (ai_brains pickEarlyPassGoal).
++  earlyPassTarget: () => (isQuickMatch() && !G.isTutorial && G.mode === 'hide' && G.phase === 'survive' && G.player &&
++    !G.player.userData?.actor?.eliminated && !G.ghost ? G.player : null),
++});
++
++// Fixed ⚡ Quick phone HUD slots + Spot chip (state on #hud, layout in core_hud.css).
++const coreHud = createCoreHud({
++  G, SLOTS, ROUND_PROPS, realProps, lineOfSight, centerOf,
++  getKit: () => KIT,
++  getStick: () => Math.hypot(input.mx, input.mz),
++  unlockPos: () => { togglePosLock(false); hint('🔓 Unlocked — free to move!', 1000); },
+ });
+ 
+ const SPIRIT_EMBLEM = {
+@@ -5647,7 +5660,7 @@ if (typeof document !== 'undefined') {
+     } else if (leftLiveWhileHidden) {
+       leftLiveWhileHidden = false;
+       const msg = 'You left the live match while the app was in the background — playing on with AI';
+-      hint(msg, 5200);
++      hint(msg, 5200, 'danger');
+       pushFeed('📴', escHtml(msg), 'warn');
+     }
+   });
+@@ -5813,7 +5826,14 @@ matchFlow = createMatchFlowManager({
+   getQuickXpLine: () => {
+     if (!progression || !progression.getMatchSessionGains) return '';
+     const g = progression.getMatchSessionGains();
+-    return `+${g.xp} XP · +${g.tokens} 🪙 · Lv ${progression.getLevel()}`;
++    const line = `+${g.xp} XP · +${g.tokens} 🪙 · Lv ${progression.getLevel()}`;
++    // The in-round rewards banked during the round (no toasts mid-round in Quick): one tally and one chime here.
++    const b = quickRewardTally;
++    quickRewardTally = null;
++    if (!b || !b.count) return line;
++    progression.playRewardChime(b.levelUps > 0);
++    const top = b.reasons.slice().sort((x, y) => y[1] - x[1]).slice(0, 2).map(([why, n]) => (n > 1 ? `${why} ×${n}` : why)).join(', ');
++    return `${line} · 🎁 ${b.count} round bonus${b.count === 1 ? '' : 'es'} (+${b.tokens} 🪙 · +${b.xp} XP: ${top})`;
+   },
+   onSeriesFinished: (outcome) => {
+     if (hueLayer && !G.isTutorial) hueLayer.recordSeriesResult(outcome);
+@@ -6364,7 +6384,7 @@ genreKing = createGenreKingManager({
+       }
+       hint(G.ghost
+         ? `👻 Bubble popped! You're a ghost now — ${isTouch ? 'tap Haunt' : 'press F'} near props to distract Seekers!`
+-        : `💧 Bubble popped! Spectating ${G.specTarget?.userData?.actor?.name || 'ally'}`, 3200);
++        : `💧 Bubble popped! Spectating ${G.specTarget?.userData?.actor?.name || 'ally'}`, 3200, 'danger');
+     }
+   },
+ });
+@@ -6467,6 +6487,7 @@ function startHide(roster = null) {
+     roster = MP.buildInstantLocalRoster('hide', activeMapId, selectedSpirit, progression ? progression.getActiveElemGun() : 'water');
+   }
+   setActiveRules(roster.rules);
++  if (progression) progression.setRewardBanking(isQuickMatch()); // ⚡ Quick: in-round reward toasts → one results tally
+   if (!roster._seriesStarted && !roster._isSwappedRound2) {
+     roster._seriesStarted = true;
+     if (progression) progression.resetMatchSessionCounter();
+@@ -6610,6 +6631,7 @@ function startSeek(roster = null) {
+     roster = MP.buildInstantLocalRoster('seek', activeMapId, selectedSpirit, progression ? progression.getActiveElemGun() : 'water');
+   }
+   setActiveRules(roster.rules);
++  if (progression) progression.setRewardBanking(isQuickMatch()); // ⚡ Quick: in-round reward toasts → one results tally
+   if (!roster._seriesStarted && !roster._isSwappedRound2) {
+     roster._seriesStarted = true;
+     if (progression) progression.resetMatchSessionCounter();
+@@ -6783,8 +6805,19 @@ function showHud() {
+   if (mobileControls) mobileControls.refreshModeUI();
+   updateHelp();
+ }
+-let hintT = 0;
+-function hint(txt, ms) { const h = $('hint'); h.textContent = txt; h.classList.add('on'); clearTimeout(hintT); hintT = setTimeout(() => h.classList.remove('on'), ms || 2200); }
++// ~110 systems write to the one hint line. Priorities keep a warning from being wiped by a tip or a reward line a moment
++// later: 'danger' > 'teach' (default) > 'reward'. A lower-priority hint never replaces a visible higher one.
++const HINT_PRIO = { reward: 0, teach: 1, danger: 2 };
++let hintT = 0, hintLevel = -1, hintUntil = 0;
++function hint(txt, ms, prio = 'teach') {
++  const level = HINT_PRIO[prio] ?? HINT_PRIO.teach;
++  const now = performance.now();
++  if (level < hintLevel && now < hintUntil) return;
++  const dur = ms || 2200;
++  const h = $('hint'); h.textContent = txt; h.classList.add('on');
++  hintLevel = level; hintUntil = now + dur;
++  clearTimeout(hintT); hintT = setTimeout(() => { h.classList.remove('on'); hintLevel = -1; }, dur);
++}
+ 
+ function aliveHidersList() {
+   return (G.allHiders || []).filter((h) => h && !h.userData?.actor?.eliminated);
+@@ -6940,6 +6973,7 @@ function updateHud() {
+       hudSetText('intLbl', hudEl('intLbl', () => $('intLbl')), inter.label || 'Interact');
+     }
+   }
++  coreHud.update();
+ }
+ 
+ function maybePromptPlayReview(didWin) {
+@@ -6978,6 +7012,7 @@ function endRound(win, title, sub, emoji, fromNet = false) {
+   const roundSoak = localSoakSummary();
+   G.over = true; G.phase = 'end'; G.firing = false; G.jumpHeld = false;
+   if (G.player?.userData?.inTurret) dismountTurret(G.player, true);
++  quickRewardTally = progression ? progression.takeBankedRewards() : null;
+   audio.setProximityDanger(0);
+   if ($('dangerVignette')) $('dangerVignette').style.opacity = '0';
+   if ($('feverBanner')) $('feverBanner').classList.add('hidden');
+@@ -7230,7 +7265,10 @@ function togglePosLock(forceState = null) {
+   if (forceState === null) {
+     audio.tap();
+     if (mobileControls) mobileControls.haptic('light');
+-    hint(G.posLocked ? '🔒 Spot locked! Look around freely without moving.' : '🔓 Unlocked — free to move!', 1300);
++    const lockMsg = isTouch && isQuickMatch()
++      ? '🔒 Locked! Rotate to line up · push the stick or Jump to move'
++      : '🔒 Spot locked! Look around freely without moving.';
++    hint(G.posLocked ? lockMsg : '🔓 Unlocked — free to move!', 1300);
+   }
+ }
+ function syncPosLockBtn() {
+@@ -7851,7 +7889,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+         u.adrenalineUntil = now + 2400;
+         if (!G._startleHintAt || now - G._startleHintAt > 20000) {
+           G._startleHintAt = now;
+-          hint(`💨 Spotted! You get a burst of speed — run and break line of sight${isTouch ? '' : ' (X dash · C decoy)'}!`, 2000);
++          hint(`💨 Spotted! You get a burst of speed — run and break line of sight${isTouch ? '' : ' (X dash · C decoy)'}!`, 2000, 'danger');
+         }
+       }
+       const hpRatio = remainingHp / (G.maxHp || BASE_HIDER_HP);
+@@ -7875,7 +7913,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+       }
+       if (hpRatio < 0.36 && !G.lowHint) {
+         G.lowHint = true;
+-        hint('💧 Almost soaked! Sprint, jump over furniture & break line of sight!', 1900);
++        hint('💧 Almost soaked! Sprint, jump over furniture & break line of sight!', 1900, 'danger');
+       }
+       return;
+     }
+@@ -7992,7 +8030,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+ 
+   if (G.mode === 'seek') {
+     if (isPlayerShooter) {
+-      hint(['Gotcha! 💦', 'Soaked! 🎉', `That was no ${wasLabel.toLowerCase()}! ✨`][G.found % 3], 1200);
++      hint(['Gotcha! 💦', 'Soaked! 🎉', `That was no ${wasLabel.toLowerCase()}! ✨`][G.found % 3], 1200, 'reward');
+     }
+     if (G.isTutorial) {
+       if (tutorial) tutorial.onDummySoaked(ch);
+@@ -8020,7 +8058,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+     genreKing.trapInBubbleCage(ch);
+     pushFeed('🫧', `${feedActorHtml(ch, 'Spirit')} is trapped in a Water Bubble! Touch them within 12s to RESCUE!`, 'warn');
+     if (isPlayerVictim) {
+-      hint('🫧 Trapped in a Water Bubble for 12s! Call an ally to pop you free!', 3200);
++      hint('🫧 Trapped in a Water Bubble for 12s! Call an ally to pop you free!', 3200, 'danger');
+     }
+     return;
+   }
+@@ -8043,7 +8081,7 @@ function onCharHit(ch, shooterChar, netOpts = null) {
+     if (viralHighlights && G.spectating) viralHighlights.setSpectating(true, alive);
+     hint(G.ghost
+       ? `👻 Soaked! You're a ghost now — ${isTouch ? 'tap Haunt' : 'press F'} near props to fool the seekers. ${alive.length} spirit${alive.length === 1 ? '' : 's'} still alive!`
+-      : `💧 Soaked! Spectating ${G.specTarget.userData.actor?.name || 'ally'} — ${alive.length} spirit${alive.length === 1 ? '' : 's'} still alive!`, 3400);
++      : `💧 Soaked! Spectating ${G.specTarget.userData.actor?.name || 'ally'} — ${alive.length} spirit${alive.length === 1 ? '' : 's'} still alive!`, 3400, 'danger');
+   } else if (G.spectating && G.specTarget === ch) {
+     G.specTarget = alive[0];
+     if (viralHighlights) viralHighlights.setSpectating(true, alive);
+@@ -8400,7 +8438,8 @@ if ($('btnQuickDetails')) tap('btnQuickDetails', () => {
+ });
+ if ($('btnCancelQueue')) tap('btnCancelQueue', () => { if (analytics) analytics.track('queue_cancel', { map: activeMapId }); toMenu(); });
+ if ($('webPlayStoreCta')) $('webPlayStoreCta').addEventListener('click', () => { if (analytics) { analytics.track('store_cta_click', { target: 'google_play' }); analytics.flush({ keepalive: true }); } });
+-tap('btnMenu', toMenu); tap('btnQuit', toMenu);
++tap('btnMenu', toMenu);
++wireHoldToLeave($('btnQuit'), { onPress: () => { sfx.unlock(); audio.tap(); }, onLeave: toMenu, hint });
+ function toggleMute() { $('btnMute').textContent = audio.toggleMute() ? '🔇' : '🔊'; }
+ tap('btnMute', toggleMute); $('btnMute').textContent = audio.isMuted() ? '🔇' : '🔊';
+ 
+@@ -8459,6 +8498,8 @@ function toMenu() {
+   nonMasterEndTO = 0;
+   if (matchFlow) matchFlow.cancelHalftime();
+   if (MP) MP.leaveSession();
++  if (progression) progression.setRewardBanking(false);
++  quickRewardTally = null;
+   const restoreMapFromTut = activeMapId === 'tutorial' ? ((tutorial && tutorial.getSavedMapId && tutorial.getSavedMapId()) || 'meadow') : null;
+   if (tutorial) tutorial.stop();
+   aimRing.visible = false; chipKey = ''; $('chips').innerHTML = '';
+@@ -8891,7 +8932,7 @@ function stepFrame(dt, now) {
+           G.seekers.forEach((s) => setEyes(s, true));
+           const hasDis = !!(G.player.userData.propId || G.player.userData.specialMode);
+           pushFeed('👀', `<b>${G.seekers.length} Seekers landed!</b> Hold your nerve!`, 'warn');
+-          hint(hasDis ? 'Ready or not… 5 seekers have landed! 👀 Stay still!' : "5 seekers have landed — and you're not disguised! 😱", 2500);
++          hint(hasDis ? 'Ready or not… 5 seekers have landed! 👀 Stay still!' : "5 seekers have landed — and you're not disguised! 😱", 2500, 'danger');
+         } else if (G.phase === 'survive' && G.t <= 0) {
+           const alive = aliveHidersList();
+           if (!G.player.userData?.actor?.eliminated) {
+@@ -9365,7 +9406,7 @@ function stepFrame(dt, now) {
+               progression.awardTokens('nerves_of_steel', 4, '🔥 Nerves of Steel! +25 XP · +4 🪙', 25);
+             }
+             haptics.nervesBonus();
+-            const nt = $('nervesToast');
++            const nt = isQuickMatch() ? null : $('nervesToast'); // ⚡ Quick: banked with the other rewards
+             if (nt) {
+               nt.textContent = `🔥 +25 XP · +4 🪙 · Nerves of Steel! (${dLocal.toFixed(1)}m)`;
+               nt.classList.remove('hidden');
+diff --git a/mobile_ui.css b/mobile_ui.css
+index 6e0a383..86d0bd8 100644
+--- a/mobile_ui.css
++++ b/mobile_ui.css
+@@ -596,8 +596,9 @@ html.is-mobile-touch #hud .feed-item {
+   border-radius: 11px;
+ }
+ 
+-html.is-mobile-touch #hud .feed-item:nth-child(n + 3),
+-html.is-mobile-touch .feed-item:nth-child(n + 3) {
++/* pushFeed appends, so the newest items are the last children */
++html.is-mobile-touch #hud .feed-item:nth-last-child(n + 3),
++html.is-mobile-touch .feed-item:nth-last-child(n + 3) {
+   display: none !important;
+ }
+ 
+@@ -1653,7 +1654,8 @@ html.is-mobile-touch #hud #feed {
+   right: max(10px, calc(env(safe-area-inset-right, 0px) + 10px)) !important;
+   max-width: 185px !important;
+ }
+-html.is-mobile-touch #hud #feed > :nth-child(n + 2) {
++/* One line on phones: the NEWEST item (pushFeed appends), not the oldest */
++html.is-mobile-touch #hud #feed > :not(:last-child) {
+   display: none !important;
+ }
+ html.is-mobile-touch #hud #feed > * {
+diff --git a/progression.js b/progression.js
+index 107957c..c9f10dc 100644
+--- a/progression.js
++++ b/progression.js
+@@ -1540,6 +1540,7 @@ export function createProgressionManager(env = {}) {
+   let matchSessionXp = 0;
+   let matchActionXpUsed = 0;
+   let matchActionTokUsed = 0;
++  let rewardBank = null; // ⚡ Quick in-round reward bank (see setRewardBanking)
+   let matchTokCapNoticeShown = false;
+   let matchXpCapNoticeShown = false;
+   let lastMatchSummaryMeta = null;
+@@ -2130,7 +2131,21 @@ export function createProgressionManager(env = {}) {
+     ]);
+   }
+ 
++  // ⚡ Quick banks in-round rewards: the hider's job is to hold still and listen, and a toast + chime per reward broke
++  // that tension. While banking, toasts and chimes are held back (the tokens/XP are still credited) and the results
++  // screen shows them as one tally (main.js getQuickXpLine). Warnings ('warn' toasts) still show.
++  function setRewardBanking(on) {
++    rewardBank = on ? { count: 0, tokens: 0, xp: 0, levelUps: 0, reasons: new Map() } : null;
++  }
++  function takeBankedRewards() {
++    const b = rewardBank;
++    rewardBank = null;
++    if (!b) return null;
++    return { count: b.count, tokens: b.tokens, xp: b.xp, levelUps: b.levelUps, reasons: [...b.reasons.entries()] };
++  }
++
+   function playAchievementUnlockChime() {
++    if (rewardBank) return;
+     playNotes([
+       [587.33, 0.0, 0.16, 0.10, 'triangle'],
+       [739.99, 0.075, 0.18, 0.11, 'triangle'],
+@@ -2142,6 +2157,7 @@ export function createProgressionManager(env = {}) {
+   }
+ 
+   function playTokenToastChime(leveledUp) {
++    if (rewardBank) return;
+     if (leveledUp) {
+       playNotes([
+         [523.25, 0.0, 0.18, 0.09, 'triangle'],
+@@ -2205,6 +2221,10 @@ export function createProgressionManager(env = {}) {
+ 
+   function spawnHudToast(icon, titleText, subText = '', variantOrLevelUp = false) {
+     if (typeof document === 'undefined') return;
++    if (rewardBank && variantOrLevelUp !== 'warn') {
++      if (variantOrLevelUp === 'level-up') rewardBank.levelUps++;
++      return;
++    }
+     if (!dom.toastHost) {
+       dom.toastHost = document.getElementById('progToastHost');
+     }
+@@ -2848,6 +2868,13 @@ export function createProgressionManager(env = {}) {
+       subText = subText ? `${subText} · +${addTok} 🪙` : `+${addTok} 🪙`;
+     }
+ 
++    if (rewardBank && !isMatchEnd) {
++      rewardBank.count++;
++      rewardBank.tokens += addTok;
++      rewardBank.xp += addXp;
++      const why = key.replace(/[_-]+/g, ' ').trim() || 'bonus';
++      rewardBank.reasons.set(why, (rewardBank.reasons.get(why) || 0) + 1);
++    }
+     spawnHudToast(isMatchEnd ? '🏆' : '🪙', formattedToast, subText, false);
+     playTokenToastChime(levelsGained > 0);
+ 
+@@ -4390,6 +4417,9 @@ export function createProgressionManager(env = {}) {
+     renderResultSummary,
+     // XP and tokens earned in the match so far (the Quick results line).
+     getMatchSessionGains: () => ({ xp: matchSessionXp, tokens: matchSessionTokens }),
++    setRewardBanking,
++    takeBankedRewards,
++    playRewardChime: (leveledUp = false) => playTokenToastChime(leveledUp),
+     getProfile: () => state,
+     getLevel: () => state.level,
+     getWinStreak: () => state.winStreak || 0,
+diff --git a/seeker_gadgets.js b/seeker_gadgets.js
+index 3161c55..bcfb864 100644
+--- a/seeker_gadgets.js
++++ b/seeker_gadgets.js
+@@ -932,7 +932,7 @@ export function createSeekerGadgetsManager(env = {}) {
+     if (G.mode === 'hide' && G.player && !G.player.userData?.actor?.eliminated) {
+       const playerCenter = getCharCenter(G.player);
+       if (seekerCenter.distanceTo(playerCenter) <= PULSE_RADIUS) {
+-        env.hint?.('🌊 A Seeker’s Echo Pulse swept past you — stay sharp!', 2000);
++        env.hint?.('🌊 A Seeker’s Echo Pulse swept past you — stay sharp!', 2000, 'danger');
+       }
+     }
+ 
